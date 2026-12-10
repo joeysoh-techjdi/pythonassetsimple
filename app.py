@@ -227,11 +227,17 @@ def delete_asset(asset_id):
     asset = db.get(Asset, asset_id)
     if asset is None:
         flash(f"Asset {asset_id} not found", "error")
+    elif request.form.get("version") != str(asset.version):  # the table showed an older version
+        flash(f"Asset {asset.serial_number} was not deleted: someone else changed it.", "error")
     else:
         serial_number = asset.serial_number
         db.delete(asset)
-        db.commit()
-        flash(f"Asset {serial_number} deleted.", "success")
+        try:
+            db.commit()
+            flash(f"Asset {serial_number} deleted.", "success")
+        except StaleDataError:  # someone saved this asset between our read and our delete
+            db.rollback()
+            flash(f"Asset {serial_number} was not deleted: someone else changed it.", "error")
     return redirect(list_url(parse_query(request.form)))
 
 
@@ -278,34 +284,38 @@ def admin_home():
     return redirect(url_for("admin_list", list_name="categories"))
 
 
-@app.route("/admin/<list_name>", methods=["GET", "POST"])
-def admin_list(list_name):
-    """The list's table, with an "Add" form that posts here."""
-    spec = get_spec(list_name)
-    values = {"name": ""}
-    errors = {}
-    status = 200
-    if request.method == "POST":
-        values = {"name": request.form.get("name", "")}
-        try:
-            data = spec.form.model_validate(values)
-        except ValidationError as exc:
-            errors, status = form_errors(exc), 422
-        else:
-            errors = save_name(spec, spec.model(), data.name)
-            if not errors:
-                flash(f"{spec.label} '{data.name}' added.", "success")
-                return redirect(url_for("admin_list", list_name=spec.slug))
-            status = 409
+def admin_list_page(spec, values=None, errors=None, status=200):
+    """The list's table, with an "Add" form that posts to admin_add."""
     page = render_template(
         "admin/list.html",
         spec=spec,
         lists=LISTS,
         items=all_rows(spec.model),
-        values=values,
-        errors=errors,
+        values=values or {"name": ""},
+        errors=errors or {},
     )
     return page, status
+
+
+@app.get("/admin/<list_name>")
+def admin_list(list_name):
+    return admin_list_page(get_spec(list_name))
+
+
+@app.post("/admin/<list_name>")
+def admin_add(list_name):
+    """Adds an item. On bad input, shows the list again with the errors."""
+    spec = get_spec(list_name)
+    values = {"name": request.form.get("name", "")}
+    try:
+        data = spec.form.model_validate(values)
+    except ValidationError as exc:
+        return admin_list_page(spec, values, form_errors(exc), 422)
+    errors = save_name(spec, spec.model(), data.name)
+    if errors:
+        return admin_list_page(spec, values, errors, 409)
+    flash(f"{spec.label} '{data.name}' added.", "success")
+    return redirect(url_for("admin_list", list_name=spec.slug))
 
 
 @app.route("/admin/<list_name>/<int:item_id>/edit", methods=["GET", "POST"])

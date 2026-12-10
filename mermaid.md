@@ -360,7 +360,8 @@ flowchart LR
     end
     subgraph Admin
         R5["GET /admin/"] --> F5["admin_home()"] --> X2["redirect to /admin/categories"]
-        R6["GET, POST /admin/#lt;list_name#gt;"] --> F6["admin_list()"] --> T3["admin/list.html"]
+        R6["GET /admin/#lt;list_name#gt;"] --> F6["admin_list()"] --> T3["admin/list.html"]
+        R6b["POST /admin/#lt;list_name#gt;"] --> F6b["admin_add()"] --> T3
         R7["GET, POST /admin/#lt;list_name#gt;/#lt;int:item_id#gt;/edit"] --> F7["admin_rename()"] --> T4["admin/form.html"]
         R8["POST /admin/#lt;list_name#gt;/#lt;int:item_id#gt;/delete"] --> F8["admin_delete()"] --> X3["redirect to /admin/#lt;list_name#gt;"]
     end
@@ -632,7 +633,7 @@ flowchart TB
     C --> VIEWS
     E --> VIEWS
     L --> VIEWS
-    VIEWS["The same three views for every list<br/>admin_list: the table and the Add form<br/>admin_rename: the rename form<br/>admin_delete: delete"]
+    VIEWS["The same four views for every list<br/>admin_list: the table and the Add form<br/>admin_add: add an item<br/>admin_rename: the rename form<br/>admin_delete: delete"]
 ```
 
 An item that an asset still uses cannot be deleted. `assets_using()` counts

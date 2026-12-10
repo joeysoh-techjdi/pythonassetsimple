@@ -48,6 +48,7 @@
                   attribute in single quotes. #}
               <form method="post" action="{{ url_for('delete_asset', asset_id=asset.id) }}" class="inline"
                 onsubmit='return confirm({{ ("Delete asset " ~ asset.serial_number ~ "?") | tojson }})'>
+                <input type="hidden" name="version" value="{{ asset.version }}">
                 {% for key, value in return_fields.items() %}
                   <input type="hidden" name="{{ key }}" value="{{ value }}">
                 {% endfor %}
