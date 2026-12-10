@@ -102,6 +102,12 @@ def list_assets():
         .offset((query.page - 1) * query.page_size)
     )
     assets = db.scalars(stmt).all()
+    eid = [a.holder_id for a in assets if a.holder_type == "employee"]
+    lid = [a.holder_id for a in assets if a.holder_type == "location"]
+
+    #keep every holder alive until list_assets returns
+    employees = db.scalars(select(Employee).where(Employee.id.in_(eid))).all()
+    locations = db.scalars(select(Location).where(Location.id.in_(lid))).all()
 
     first = (query.page - 1) * query.page_size + 1
     return render_template(
@@ -172,9 +178,17 @@ def save_asset(asset):
     db.add(asset)
     try:
         db.commit()
-    except IntegrityError:  # serial numbers are unique
+    except IntegrityError as exc:
         db.rollback()
-        errors = {"serial_number": [f"Serial number '{data.serial_number}' is already in use"]}
+        # Someone can delete the category or the holder between the checks
+        # above and this commit. The database then refuses the asset.
+        message = str(exc.orig)
+        if "FOREIGN KEY" in message:  # assets.category_id
+            errors = {"category_id": [f"Category {data.category_id} does not exist"]}
+        elif "holder does not exist" in message:  # a trigger from init_db.py
+            errors = {"holder": [f"{data.holder_type.title()} {data.holder_id} does not exist"]}
+        else:  # UNIQUE constraint failed: serial numbers are unique
+            errors = {"serial_number": [f"Serial number '{data.serial_number}' is already in use"]}
         return asset_form(values, errors, asset_id, status=409)
     except StaleDataError:  # someone saved this asset between our read and our write
         db.rollback()
@@ -284,38 +298,34 @@ def admin_home():
     return redirect(url_for("admin_list", list_name="categories"))
 
 
-def admin_list_page(spec, values=None, errors=None, status=200):
-    """The list's table, with an "Add" form that posts to admin_add."""
+@app.route("/admin/<list_name>", methods=["GET", "POST"])
+def admin_list(list_name):
+    """The list's table, with an "Add" form that posts here."""
+    spec = get_spec(list_name)
+    values = {"name": ""}
+    errors = {}
+    status = 200
+    if request.method == "POST":
+        values = {"name": request.form.get("name", "")}
+        try:
+            data = spec.form.model_validate(values)
+        except ValidationError as exc:
+            errors, status = form_errors(exc), 422
+        else:
+            errors = save_name(spec, spec.model(), data.name)
+            if not errors:
+                flash(f"{spec.label} '{data.name}' added.", "success")
+                return redirect(url_for("admin_list", list_name=spec.slug))
+            status = 409
     page = render_template(
         "admin/list.html",
         spec=spec,
         lists=LISTS,
         items=all_rows(spec.model),
-        values=values or {"name": ""},
-        errors=errors or {},
+        values=values,
+        errors=errors,
     )
     return page, status
-
-
-@app.get("/admin/<list_name>")
-def admin_list(list_name):
-    return admin_list_page(get_spec(list_name))
-
-
-@app.post("/admin/<list_name>")
-def admin_add(list_name):
-    """Adds an item. On bad input, shows the list again with the errors."""
-    spec = get_spec(list_name)
-    values = {"name": request.form.get("name", "")}
-    try:
-        data = spec.form.model_validate(values)
-    except ValidationError as exc:
-        return admin_list_page(spec, values, form_errors(exc), 422)
-    errors = save_name(spec, spec.model(), data.name)
-    if errors:
-        return admin_list_page(spec, values, errors, 409)
-    flash(f"{spec.label} '{data.name}' added.", "success")
-    return redirect(url_for("admin_list", list_name=spec.slug))
 
 
 @app.route("/admin/<list_name>/<int:item_id>/edit", methods=["GET", "POST"])
@@ -363,6 +373,12 @@ def admin_delete(list_name, item_id):
     else:
         name = item.name
         db.delete(item)
-        db.commit()
-        flash(f"{spec.label} '{name}' deleted.", "success")
+        try:
+            db.commit()
+            flash(f"{spec.label} '{name}' deleted.", "success")
+        except IntegrityError:
+            # An asset started using it between our count and our delete. The
+            # foreign key (categories) or a trigger from init_db.py refused it.
+            db.rollback()
+            flash(f"{spec.label} '{name}' was not deleted: an asset now uses it.", "error")
     return redirect(url_for("admin_list", list_name=spec.slug))

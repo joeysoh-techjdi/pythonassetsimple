@@ -28,9 +28,10 @@ python seed.py
 flask run --debug
 ```
 
-`init_db.py` creates `assets.sqlite` next to `app.py`, with its tables and 5
-default categories. Run it before anything else. Running it again is safe:
-it keeps the data you have. To start again from an empty database, delete
+`init_db.py` creates `assets.sqlite` next to `app.py`, with its tables,
+triggers and 5 default categories. Run it before anything else. Running it
+again is safe: it keeps the data you have, and adds any missing tables and
+triggers. To start again from an empty database, delete
 `assets.sqlite` and run `init_db.py` again. To keep the database somewhere
 else, set the `DATABASE` environment variable to a file path.
 
@@ -50,7 +51,7 @@ else, set the `DATABASE` environment variable to a file path.
 ```
 app.py          the Flask app: every page
 models.py       SQLAlchemy engine, session and tables
-init_db.py      script: creates the tables and the default categories
+init_db.py      script: creates the tables, the triggers and the default categories
 seed.py         script: adds sample locations, employees and assets
 schemas.py      Pydantic models for the forms and the table's query string
 brands.py       brand suggestions, most used first
@@ -63,8 +64,9 @@ mermaid.md      diagrams of how the app works
 
 - No JSON API, no mypy or type hints, no tests, and no CSRF protection.
 - Rows are deleted for real. pythonasset only marks them as deleted.
-- Each save reads the rows it depends on, then writes. pythonasset does the
-  check and the write in one SQL statement, which is safer when many people
-  save at once.
+- Each save reads the rows it depends on, then writes. If another request
+  changes those rows in between, a foreign key or a SQLite trigger refuses
+  the write, and the user sees an error. pythonasset does the check and the
+  write in one SQL statement.
 - Optimistic locking uses SQLAlchemy's built-in version counter
   (`version_id_col`).

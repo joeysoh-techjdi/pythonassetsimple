@@ -49,7 +49,7 @@ mindmap
       add, delete, commit and rollback
       version_id_col
       IntegrityError and StaleDataError
-      create_all in init_db.py
+      create_all and the triggers in init_db.py
     Pydantic in schemas.py
       BaseModel
       Annotated and StringConstraints
@@ -144,14 +144,15 @@ flowchart TB
 ## 4. Setup and run order
 
 Run `init_db.py` once, before anything else. It is safe to run again: it only
-adds tables that are missing and keeps your data. `seed.py` is optional.
+adds tables and triggers that are missing and keeps your data. `seed.py` is
+optional.
 
 ```mermaid
 flowchart LR
     SYNC["uv sync<br/>installs Flask, SQLAlchemy, Pydantic"] --> INIT["python init_db.py"]
     INIT --> NEW{"categories table<br/>already there?"}
-    NEW -- no --> CREATE["create_all() makes the 4 tables<br/>adds Laptop, Desktop, Monitor, Phone, Printer"]
-    NEW -- yes --> KEEP["create_all() adds only missing tables<br/>the data is kept"]
+    NEW -- no --> CREATE["create_all() makes the 4 tables, then the 4 triggers<br/>adds Laptop, Desktop, Monitor, Phone, Printer"]
+    NEW -- yes --> KEEP["adds only missing tables and triggers<br/>the data is kept"]
     CREATE --> SEED["python seed.py, optional<br/>10 locations, 20 employees, 100 assets"]
     KEEP --> SEED
     SEED --> RUN["flask run --debug<br/>http://127.0.0.1:5000"]
@@ -163,9 +164,19 @@ flowchart LR
 Every asset has exactly one category. It is held by exactly one location
 (where it is) or one employee (who has it on loan). The holder is stored as
 two columns: `holder_type` says which table `holder_id` points to. A foreign
-key can point to only one table, so the database cannot check the holder
-(dotted lines below). The app checks it instead, in `save_asset()` and
-`assets_using()`.
+key can point to only one table, so the holder has none (dotted lines below).
+Four SQLite triggers from `init_db.py` do its job instead:
+
+| Trigger | Fires on | Refuses |
+| --- | --- | --- |
+| `asset_insert_holder_exists` | INSERT into assets | a holder that does not exist |
+| `asset_update_holder_exists` | UPDATE of holder_type or holder_id | a holder that does not exist |
+| `employee_delete_unused` | DELETE from employees | an employee who still has assets |
+| `location_delete_unused` | DELETE from locations | a location that still has assets |
+
+The app also checks first, in `save_asset()` and `assets_using()`, to show a
+clear message. The foreign key and the triggers catch what changes between
+the app's check and its commit.
 
 Names marked NOCASE ignore case: "laptop" and "Laptop" count as the same name,
 and sort together.
@@ -194,7 +205,7 @@ erDiagram
         varchar(100) brand "NOCASE, so it sorts ignoring case"
         varchar(500) description "nullable"
         varchar(8) holder_type "employee or location"
-        integer holder_id "no foreign key"
+        integer holder_id "no foreign key, triggers check it"
         integer version "1 on INSERT, plus 1 on every UPDATE"
     }
 ```
@@ -360,8 +371,7 @@ flowchart LR
     end
     subgraph Admin
         R5["GET /admin/"] --> F5["admin_home()"] --> X2["redirect to /admin/categories"]
-        R6["GET /admin/#lt;list_name#gt;"] --> F6["admin_list()"] --> T3["admin/list.html"]
-        R6b["POST /admin/#lt;list_name#gt;"] --> F6b["admin_add()"] --> T3
+        R6["GET, POST /admin/#lt;list_name#gt;"] --> F6["admin_list()"] --> T3["admin/list.html"]
         R7["GET, POST /admin/#lt;list_name#gt;/#lt;int:item_id#gt;/edit"] --> F7["admin_rename()"] --> T4["admin/form.html"]
         R8["POST /admin/#lt;list_name#gt;/#lt;int:item_id#gt;/delete"] --> F8["admin_delete()"] --> X3["redirect to /admin/#lt;list_name#gt;"]
     end
@@ -468,7 +478,8 @@ flowchart TB
 `save_asset()` saves both new and edited assets. It runs the checks in this
 order and stops at the first one that fails. A failed check shows the form
 again, keeping what the user typed. The database also refuses a duplicate
-serial number, so `commit()` can fail too.
+serial number, and a category or holder that someone deleted after the
+`db.get()` check, so `commit()` can fail too. The error's message says which.
 
 ```mermaid
 flowchart TB
@@ -482,7 +493,7 @@ flowchart TB
     REFS -- no --> E422b["422: 'Category 9 does not exist'<br/>or 'Location 9 does not exist'"]
     REFS -- yes --> COPY["copy the fields into the Asset object<br/>db.add(asset)"]
     COPY --> COMMIT{"db.commit()"}
-    COMMIT -- IntegrityError --> E409b["db.rollback()<br/>409: the serial number is already in use"]
+    COMMIT -- IntegrityError --> E409b["db.rollback()<br/>409: FOREIGN KEY: 'Category 9 does not exist'<br/>a trigger: 'Location 9 does not exist'<br/>UNIQUE: the serial number is already in use"]
     COMMIT -- StaleDataError --> E409c["db.rollback()<br/>409: someone else changed this asset"]
     COMMIT -- ok --> DONE(["flash a message<br/>redirect to /"])
 ```
@@ -633,11 +644,13 @@ flowchart TB
     C --> VIEWS
     E --> VIEWS
     L --> VIEWS
-    VIEWS["The same four views for every list<br/>admin_list: the table and the Add form<br/>admin_add: add an item<br/>admin_rename: the rename form<br/>admin_delete: delete"]
+    VIEWS["The same three views for every list<br/>admin_list: the table and the Add form<br/>admin_rename: the rename form<br/>admin_delete: delete"]
 ```
 
 An item that an asset still uses cannot be deleted. `assets_using()` counts
-those assets first.
+those assets first. If another request adds an asset between the count and
+the commit, the database refuses the DELETE: the foreign key for a category,
+a trigger for an employee or a location.
 
 ```mermaid
 flowchart LR
@@ -645,10 +658,13 @@ flowchart LR
     GET -- None --> NF["flash: Location 3 not found"]
     GET -- found --> COUNT{"assets_using(item)<br/>SELECT count(*) FROM assets<br/>WHERE holder_type='location'<br/>AND holder_id=3"}
     COUNT -- "1 or more" --> REFUSE["flash: Location 'Warehouse' still has 4 assets.<br/>Move or delete them first."]
-    COUNT -- 0 --> GO["db.delete(item), db.commit()<br/>flash: Location 'Warehouse' deleted."]
+    COUNT -- 0 --> COMMIT{"db.delete(item)<br/>db.commit()"}
+    COMMIT -- ok --> GO["flash: Location 'Warehouse' deleted."]
+    COMMIT -- "IntegrityError<br/>location_delete_unused" --> RACE["db.rollback()<br/>flash: Location 'Warehouse' was not deleted:<br/>an asset now uses it."]
     NF --> BACK["redirect to /admin/locations"]
     REFUSE --> BACK
     GO --> BACK
+    RACE --> BACK
 ```
 
 ## 18. Brand autocomplete

@@ -6,7 +6,7 @@
 {% block content %}
   <div class="section-header">
     <h2>{{ spec.title }}</h2>
-    <form method="post" class="add-form" action="{{ url_for('admin_add', list_name=spec.slug) }}">
+    <form method="post" class="add-form" action="{{ url_for('admin_list', list_name=spec.slug) }}">
       <label for="name">New {{ spec.label | lower }}</label>
       <div class="control">
         <input id="name" name="name" value="{{ values.name }}" required

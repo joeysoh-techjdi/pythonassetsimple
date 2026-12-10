@@ -1,7 +1,9 @@
 """The database: SQLite engine, session and tables (SQLAlchemy ORM).
 
 An asset is held by a location, or is on loan to an employee. That is stored
-as two columns: holder_type ("location" or "employee") and holder_id.
+as two columns: holder_type ("location" or "employee") and holder_id. A
+foreign key can point to only one table, so triggers in init_db.py check
+holder_id instead.
 """
 
 import os
