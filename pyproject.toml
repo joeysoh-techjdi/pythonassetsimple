@@ -1,0 +1,11 @@
+[project]
+name = "assetapp-simple"
+version = "0.1.0"
+description = "Minimal asset management app: Flask, SQLAlchemy, Pydantic and SQLite"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "flask>=3.1",
+    "pydantic>=2.12",
+    "sqlalchemy>=2.0",
+]

@@ -1,0 +1,51 @@
+"""Pydantic models for the data the pages receive: forms and the table's query string.
+
+Pydantic turns form strings into the right types ("3" becomes 3) and strips
+whitespace before checking lengths, so "   " counts as empty.
+"""
+
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, Field, StringConstraints
+
+Name50 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)]
+Name100 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+Description = Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)]
+Holder = Annotated[str, StringConstraints(pattern=r"^(employee|location):[0-9]+$")]
+
+
+class AssetForm(BaseModel):
+    """The add and edit asset form."""
+
+    serial_number: Name100
+    category_id: int
+    brand: Name100
+    holder: Holder  # "location:2" or "employee:1"
+    description: Description = ""
+
+    @property
+    def holder_type(self):
+        return self.holder.split(":")[0]
+
+    @property
+    def holder_id(self):
+        return int(self.holder.split(":")[1])
+
+
+class CategoryForm(BaseModel):
+    name: Name50
+
+
+class NameForm(BaseModel):
+    """Add or rename an employee or a location."""
+
+    name: Name100
+
+
+class ListQuery(BaseModel):
+    """How the asset table is sorted, and which page it shows."""
+
+    sort: Literal["id", "brand", "category"] = "id"
+    order: Literal["asc", "desc"] = "asc"
+    page: int = Field(1, ge=1)
+    page_size: int = Field(20, ge=1, le=100)
