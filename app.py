@@ -1,13 +1,13 @@
 """Asset management: a minimal Flask app for tracking company assets.
 
-    flask run --debug      start the site; creates assets.sqlite on first run
-    flask seed             add sample locations, employees and assets
+    python init_db.py      create the database (once)
+    python seed.py         add sample locations, employees and assets (optional)
+    flask run --debug      start the site
 """
 
 import math
 from collections import namedtuple
 
-import click
 from flask import Flask, abort, flash, redirect, render_template, request, url_for
 from pydantic import ValidationError
 from sqlalchemy import func, select
@@ -15,13 +15,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
 from brands import ranked_brands
-from models import HOLDERS, Asset, Category, Employee, Location, db, init_db
+from models import HOLDERS, Asset, Category, Employee, Location, db
 from schemas import AssetForm, CategoryForm, ListQuery, NameForm
-from seed import add_sample_data
 
 app = Flask(__name__)
 app.secret_key = "dev"  # flash() keeps its messages in a cookie that Flask signs with this
-init_db()
 
 
 @app.teardown_appcontext
@@ -358,18 +356,3 @@ def admin_delete(list_name, item_id):
         db.commit()
         flash(f"{spec.label} '{name}' deleted.", "success")
     return redirect(url_for("admin_list", list_name=spec.slug))
-
-
-# ---------------------------------------------------------------------- CLI
-
-
-@app.cli.command("seed")
-@click.option("--assets", "asset_count", default=100, show_default=True, help="How many assets.")
-@click.option("--random-seed", type=int, help="Seed the random choices, for repeatable data.")
-def seed_command(asset_count, random_seed):
-    """Add sample locations, employees and assets."""
-    try:
-        locations, employees, assets = add_sample_data(asset_count, random_seed)
-    except ValueError as exc:
-        raise click.ClickException(str(exc)) from None
-    click.echo(f"Added {locations} locations, {employees} employees and {assets} assets.")

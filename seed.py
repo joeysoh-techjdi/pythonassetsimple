@@ -1,5 +1,10 @@
-"""Sample data for `flask seed`: locations, employees and assets."""
+"""Add sample data: run `python seed.py` after `python init_db.py`.
 
+Adds the sample locations and employees that are missing, then random assets.
+Options: --assets N (default 100), and --random-seed N for the same data each time.
+"""
+
+import argparse
 import random
 import re
 
@@ -148,3 +153,17 @@ def add_sample_data(asset_count=100, random_seed=None):
 
     db.commit()
     return locations_added, employees_added, asset_count
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Add sample locations, employees and assets.")
+    parser.add_argument("--assets", type=int, default=100, help="how many assets (default 100)")
+    parser.add_argument("--random-seed", type=int, help="the same number gives the same data")
+    args = parser.parse_args()
+    if args.assets < 0:
+        parser.error("--assets must be 0 or more")
+    try:
+        locations, employees, assets = add_sample_data(args.assets, args.random_seed)
+    except ValueError as exc:
+        raise SystemExit(f"Error: {exc}") from None
+    print(f"Added {locations} locations, {employees} employees and {assets} assets.")

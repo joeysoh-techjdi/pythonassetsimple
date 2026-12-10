@@ -6,10 +6,9 @@ as two columns: holder_type ("location" or "employee") and holder_id.
 
 import os
 
-from sqlalchemy import Column, ForeignKey, Integer, String, create_engine, event, inspect
+from sqlalchemy import Column, ForeignKey, Integer, String, create_engine, event
 from sqlalchemy.orm import (
     DeclarativeBase,
-    Session,
     object_session,
     relationship,
     scoped_session,
@@ -19,7 +18,6 @@ from sqlalchemy.orm import (
 DATABASE = os.environ.get(
     "DATABASE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets.sqlite")
 )
-DEFAULT_CATEGORIES = ("Laptop", "Desktop", "Monitor", "Phone", "Printer")
 
 engine = create_engine(f"sqlite:///{DATABASE}")
 
@@ -87,13 +85,3 @@ class Asset(Base):
     def holder(self):
         """The Employee or Location that has this asset."""
         return object_session(self).get(HOLDERS[self.holder_type], self.holder_id)
-
-
-def init_db():
-    """Create the tables. A new database also gets the default categories."""
-    is_new = not inspect(engine).has_table(Category.__tablename__)
-    Base.metadata.create_all(engine)
-    if is_new:
-        with Session(engine) as session:
-            session.add_all([Category(name=name) for name in DEFAULT_CATEGORIES])
-            session.commit()

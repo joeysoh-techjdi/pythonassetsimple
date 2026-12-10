@@ -14,7 +14,8 @@ With [uv](https://docs.astral.sh/uv/):
 
 ```powershell
 uv sync
-uv run flask seed               # optional: sample data (--assets 100 --random-seed N)
+uv run python init_db.py        # once: creates the database
+uv run python seed.py           # optional: sample data (--assets 100 --random-seed N)
 uv run flask run --debug        # http://127.0.0.1:5000
 ```
 
@@ -22,14 +23,16 @@ Or with pip:
 
 ```powershell
 pip install flask pydantic sqlalchemy
-flask seed
+python init_db.py
+python seed.py
 flask run --debug
 ```
 
-On its first start the app creates `assets.sqlite` next to `app.py`, with 5
-default categories. To start again from an empty database, delete that file.
-To keep the database somewhere else, set the `DATABASE` environment variable
-to a file path.
+`init_db.py` creates `assets.sqlite` next to `app.py`, with its tables and 5
+default categories. Run it before anything else. Running it again is safe:
+it keeps the data you have. To start again from an empty database, delete
+`assets.sqlite` and run `init_db.py` again. To keep the database somewhere
+else, set the `DATABASE` environment variable to a file path.
 
 ## Pages
 
@@ -45,13 +48,15 @@ to a file path.
 ## Files
 
 ```
-app.py          the Flask app: every page, and the `flask seed` command
+app.py          the Flask app: every page
 models.py       SQLAlchemy engine, session and tables
+init_db.py      script: creates the tables and the default categories
+seed.py         script: adds sample locations, employees and assets
 schemas.py      Pydantic models for the forms and the table's query string
 brands.py       brand suggestions, most used first
-seed.py         sample locations, employees and assets
 templates/      Jinja templates
 static/         styles.css, and autocomplete.js for the Brand field
+mermaid.md      diagrams of how the app works
 ```
 
 ## What is different from pythonasset
