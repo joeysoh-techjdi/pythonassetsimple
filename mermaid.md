@@ -161,16 +161,17 @@ flowchart LR
 
 ## 5. Data model
 
-Every asset has exactly one category. It is held by exactly one location
-(where it is) or one employee (who has it on loan). The holder is stored as
-two columns: `holder_type` says which table `holder_id` points to. A foreign
-key can point to only one table, so the holder has none (dotted lines below).
+Every asset has exactly one category. It is held by at most one location
+(where it is) or one employee (who has it on loan), or by nobody. The holder
+is stored as two columns: `holder_type` says which table `holder_id` points
+to, and both are NULL when there is no holder. A foreign key can point to
+only one table, so the holder has none (dotted lines below).
 Four SQLite triggers from `init_db.py` do its job instead:
 
 | Trigger | Fires on | Refuses |
 | --- | --- | --- |
-| `asset_insert_holder_exists` | INSERT into assets | a holder that does not exist |
-| `asset_update_holder_exists` | UPDATE of holder_type or holder_id | a holder that does not exist |
+| `asset_insert_holder_valid` | INSERT into assets | a holder_type that is not employee, location or NULL; then a holder that does not exist |
+| `asset_update_holder_valid` | UPDATE of holder_type or holder_id | a holder_type that is not employee, location or NULL; then a holder that does not exist |
 | `employee_delete_unused` | DELETE from employees | an employee who still has assets |
 | `location_delete_unused` | DELETE from locations | a location that still has assets |
 
@@ -204,8 +205,8 @@ erDiagram
         integer category_id FK "not null"
         varchar(100) brand "NOCASE, so it sorts ignoring case"
         varchar(500) description "nullable"
-        varchar(8) holder_type "employee or location"
-        integer holder_id "no foreign key, triggers check it"
+        varchar(8) holder_type "employee, location, or null for no holder"
+        integer holder_id "nullable, no foreign key, triggers check it"
         integer version "1 on INSERT, plus 1 on every UPDATE"
     }
 ```
@@ -248,11 +249,11 @@ classDiagram
         +category_id: Integer, ForeignKey
         +brand: String 100, NOCASE
         +description: String 500, nullable
-        +holder_type: String 8
-        +holder_id: Integer
+        +holder_type: String 8, nullable
+        +holder_id: Integer, nullable
         +version: Integer, version_id_col
         +category: relationship
-        +holder() Employee or Location
+        +holder() Employee, Location or None
     }
     class HOLDERS {
         <<dict>>
@@ -307,10 +308,10 @@ classDiagram
         +serial_number: Name100
         +category_id: int
         +brand: Name100
-        +holder: Holder
+        +holder: Holder or None, default None
         +description: Description, default empty
-        +holder_type() str
-        +holder_id() int
+        +holder_type() str or None
+        +holder_id() int or None
     }
     class CategoryForm {
         +name: Name50
@@ -416,6 +417,13 @@ page 2. Every request follows this pattern: Flask finds the view, the view
 checks its input with Pydantic and reads rows with SQLAlchemy, then Jinja
 turns the result into HTML.
 
+The view loads every holder on the page before it renders: one query for the
+employees and one for the locations. Without this, the template would send
+one SELECT for each holder. The session keeps only weak references to the
+objects it loads, so the view keeps the two lists in local variables. That
+way the holders stay in the session until `list_assets()` returns, and
+`asset.holder` finds them there without SQL.
+
 ```mermaid
 sequenceDiagram
     actor U as User
@@ -441,9 +449,16 @@ sequenceDiagram
     S->>D: SELECT ... FROM assets ORDER BY brand, id LIMIT 20 OFFSET 20
     D-->>S: 15 rows
     S-->>V: 15 Asset objects
+    V->>S: db.scalars(select(Employee) where id is in the employee holder_ids)
+    S->>D: SELECT ... FROM employees WHERE id IN (...)
+    V->>S: db.scalars(select(Location) where id is in the location holder_ids)
+    S->>D: SELECT ... FROM locations WHERE id IN (...)
+    Note over V,S: the employees and locations lists keep these objects<br/>in the session until list_assets() returns
     V->>J: render_template("assets/list.html", assets=..., query=...)
-    J->>S: asset.category and asset.holder for each row
-    Note over J,S: each is loaded on first use, then reused from the session
+    J->>S: asset.holder for each row
+    S-->>J: db.get() finds it in the session, no SQL
+    J->>S: asset.category for each row
+    Note over J,S: each category is loaded on first use, then reused from the session
     J-->>V: HTML
     V-->>F: HTML
     F->>S: request ends: teardown_appcontext calls db.remove()
@@ -480,6 +495,8 @@ order and stops at the first one that fails. A failed check shows the form
 again, keeping what the user typed. The database also refuses a duplicate
 serial number, and a category or holder that someone deleted after the
 `db.get()` check, so `commit()` can fail too. The error's message says which.
+Any other `IntegrityError` is raised again, so it shows as a 500 error with
+its real message.
 
 ```mermaid
 flowchart TB
@@ -489,11 +506,12 @@ flowchart TB
     EDIT -- yes --> VER{"the form's hidden version<br/>equals asset.version?"}
     VER -- no --> E409a["409: 'Someone else changed this asset'<br/>with a link to load the latest version"]
     VER -- yes --> REFS
-    EDIT -- "no, a new asset" --> REFS{"db.get() finds the category<br/>and the holder?"}
+    EDIT -- "no, a new asset" --> REFS{"db.get() finds the category<br/>and the holder, if one was picked?"}
     REFS -- no --> E422b["422: 'Category 9 does not exist'<br/>or 'Location 9 does not exist'"]
     REFS -- yes --> COPY["copy the fields into the Asset object<br/>db.add(asset)"]
     COPY --> COMMIT{"db.commit()"}
     COMMIT -- IntegrityError --> E409b["db.rollback()<br/>409: FOREIGN KEY: 'Category 9 does not exist'<br/>a trigger: 'Location 9 does not exist'<br/>UNIQUE: the serial number is already in use"]
+    COMMIT -- "any other IntegrityError" --> E500["db.rollback()<br/>raise it again: 500"]
     COMMIT -- StaleDataError --> E409c["db.rollback()<br/>409: someone else changed this asset"]
     COMMIT -- ok --> DONE(["flash a message<br/>redirect to /"])
 ```

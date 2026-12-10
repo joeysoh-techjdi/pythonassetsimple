@@ -164,7 +164,7 @@ def save_asset(asset):
     errors = {}
     if db.get(Category, data.category_id) is None:
         errors["category_id"] = [f"Category {data.category_id} does not exist"]
-    if db.get(HOLDERS[data.holder_type], data.holder_id) is None:
+    if data.holder and db.get(HOLDERS[data.holder_type], data.holder_id) is None:
         errors["holder"] = [f"{data.holder_type.title()} {data.holder_id} does not exist"]
     if errors:
         return asset_form(values, errors, asset_id, status=422)
@@ -187,8 +187,10 @@ def save_asset(asset):
             errors = {"category_id": [f"Category {data.category_id} does not exist"]}
         elif "holder does not exist" in message:  # a trigger from init_db.py
             errors = {"holder": [f"{data.holder_type.title()} {data.holder_id} does not exist"]}
-        else:  # UNIQUE constraint failed: serial numbers are unique
+        elif "UNIQUE" in message:  # serial numbers are unique
             errors = {"serial_number": [f"Serial number '{data.serial_number}' is already in use"]}
+        else:  # an error we did not expect: show it as it is, not as one of the above
+            raise
         return asset_form(values, errors, asset_id, status=409)
     except StaleDataError:  # someone saved this asset between our read and our write
         db.rollback()
@@ -222,7 +224,7 @@ def edit_asset(asset_id):
             "serial_number": asset.serial_number,
             "category_id": str(asset.category_id),
             "brand": asset.brand,
-            "holder": f"{asset.holder_type}:{asset.holder_id}",
+            "holder": f"{asset.holder_type}:{asset.holder_id}" if asset.holder_type else "",
             "description": asset.description or "",
             "version": str(asset.version),
         }

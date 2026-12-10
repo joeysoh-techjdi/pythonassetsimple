@@ -54,11 +54,12 @@
           {{ f.field_errors("brand") }}
         </div>
 
-        {#- At a location, or on loan to an employee: "location:2" or "employee:1". #}
-        <label for="holder">Held by <span class="required" aria-hidden="true">*</span></label>
+        {#- At a location, on loan to an employee, or nobody: "location:2",
+            "employee:1" or "". #}
+        <label for="holder">Held by</label>
         <div class="control">
-          <select id="holder" name="holder" required{{ f.invalid("holder") }}>
-            <option value="">Select a location or employee…</option>
+          <select id="holder" name="holder"{{ f.invalid("holder") }}>
+            <option value="">No holder</option>
             {% for group, kind, holders in [("Locations", "location", locations), ("Employees (on loan)", "employee", employees)] %}
               <optgroup label="{{ group }}">
                 {% for holder in holders %}

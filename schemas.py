@@ -20,16 +20,16 @@ class AssetForm(BaseModel):
     serial_number: Name100
     category_id: int
     brand: Name100
-    holder: Holder  # "location:2" or "employee:1"
+    holder: Holder | None = None  # "location:2", "employee:1", or None for no holder
     description: Description = ""
 
     @property
     def holder_type(self):
-        return self.holder.split(":")[0]
+        return self.holder.split(":")[0] if self.holder else None
 
     @property
     def holder_id(self):
-        return int(self.holder.split(":")[1])
+        return int(self.holder.split(":")[1]) if self.holder else None
 
 
 class CategoryForm(BaseModel):

@@ -1,9 +1,9 @@
 """The database: SQLite engine, session and tables (SQLAlchemy ORM).
 
-An asset is held by a location, or is on loan to an employee. That is stored
-as two columns: holder_type ("location" or "employee") and holder_id. A
-foreign key can point to only one table, so triggers in init_db.py check
-holder_id instead.
+An asset can be held by a location, be on loan to an employee, or have no
+holder. That is stored as two columns: holder_type ("location" or "employee")
+and holder_id, both NULL when there is no holder. A foreign key can point to
+only one table, so triggers in init_db.py check holder_id instead.
 """
 
 import os
@@ -73,8 +73,8 @@ class Asset(Base):
     category_id = Column(Integer, ForeignKey("categories.id"), nullable=False)
     brand = Column(String(100, collation="NOCASE"), nullable=False)
     description = Column(String(500))
-    holder_type = Column(String(8), nullable=False)  # "employee" or "location"
-    holder_id = Column(Integer, nullable=False)
+    holder_type = Column(String(8))  # "employee", "location", or NULL for no holder
+    holder_id = Column(Integer)  # NULL when holder_type is NULL
     version = Column(Integer, nullable=False)
 
     category = relationship(Category)
@@ -85,5 +85,7 @@ class Asset(Base):
 
     @property
     def holder(self):
-        """The Employee or Location that has this asset."""
+        """The Employee or Location that has this asset, or None."""
+        if self.holder_type is None:
+            return None
         return object_session(self).get(HOLDERS[self.holder_type], self.holder_id)
