@@ -50,6 +50,9 @@ mindmap
       version_id_col
       IntegrityError and StaleDataError
       create_all and the triggers in init_db.py
+    SQLite error codes
+      sqlite3 constants such as SQLITE_CONSTRAINT_UNIQUE
+      TriggerError codes T101 to T104 in db_messages.py
     Pydantic in schemas.py
       BaseModel
       Annotated and StringConstraints
@@ -113,8 +116,14 @@ nothing from this project, so every other file can use it. `schemas.py` does
 not import `models.py`: the Pydantic models and the SQLAlchemy models are
 separate, and `app.py` copies values from one to the other.
 
+`db_messages.py` holds `TriggerError`: the text each trigger raises. The
+triggers in `init_db.py` are built from it, and `app.py` compares an
+`IntegrityError` with it, so the two cannot drift apart.
+
 `init_db.py` and `seed.py` are scripts that you run yourself, outside the web
 server. They use `models.py` directly, and `app.py` does not import them.
+The tests in `tests/` (run with `pytest`) import `app.py` and `init_db.py`,
+and build a new database in a temporary file for each run.
 
 ```mermaid
 flowchart TB
@@ -130,6 +139,11 @@ flowchart TB
     end
     MODELS["models.py<br/>engine, session, tables"]
     BRANDS["brands.py<br/>BRANDS, ranked_brands()"]
+    DBMSG["db_messages.py<br/>TriggerError"]
+    subgraph Tests["Tests: pytest"]
+        CONF["tests/conftest.py<br/>a temporary database"]
+        TESTS["tests/test_assets.py<br/>tests/test_triggers.py"]
+    end
 
     APP --> MODELS
     APP --> SCHEMAS
@@ -137,6 +151,13 @@ flowchart TB
     SEEDPY --> MODELS
     SEEDPY --> BRANDS
     INITPY --> MODELS
+    APP --> DBMSG
+    INITPY --> DBMSG
+    CONF --> APP
+    CONF --> INITPY
+    CONF --> MODELS
+    TESTS --> MODELS
+    TESTS --> DBMSG
     APP -. "render_template()" .-> TPL
     TPL -. "url_for('static', ...)" .-> STATICF
 ```
@@ -164,16 +185,23 @@ flowchart LR
 Every asset has exactly one category. It is held by at most one location
 (where it is) or one employee (who has it on loan), or by nobody. The holder
 is stored as two columns: `holder_type` says which table `holder_id` points
-to, and both are NULL when there is no holder. A foreign key can point to
+to, and both are NULL when there is no holder. When `holder_type` is set,
+`holder_id` must be the id of an existing row in that table: an employee id
+when it is `employee`, a location id when it is `location`. A foreign key can point to
 only one table, so the holder has none (dotted lines below).
 Four SQLite triggers from `init_db.py` do its job instead:
 
-| Trigger | Fires on | Refuses |
+| Trigger | Fires on | Refuses, with the `TriggerError` it raises |
 | --- | --- | --- |
-| `asset_insert_holder_valid` | INSERT into assets | a holder_type that is not employee, location or NULL; then a holder that does not exist |
-| `asset_update_holder_valid` | UPDATE of holder_type or holder_id | a holder_type that is not employee, location or NULL; then a holder that does not exist |
-| `employee_delete_unused` | DELETE from employees | an employee who still has assets |
-| `location_delete_unused` | DELETE from locations | a location that still has assets |
+| `asset_insert_holder_valid` | INSERT into assets | a holder_type that is not employee, location or NULL (T101); then a holder that does not exist (T102) |
+| `asset_update_holder_valid` | UPDATE of holder_type or holder_id | a holder_type that is not employee, location or NULL (T101); then a holder that does not exist (T102) |
+| `employee_delete_unused` | DELETE from employees | an employee who still has assets (T103) |
+| `location_delete_unused` | DELETE from locations | a location that still has assets (T104) |
+
+Every trigger error reaches Python with the same SQLite code,
+`SQLITE_CONSTRAINT_TRIGGER`, so the code in the text (T101 to T104, from
+`db_messages.py`) tells them apart. A trigger that already exists is kept by
+`init_db.py`, so a changed message reaches only a new database.
 
 The app also checks first, in `save_asset()` and `assets_using()`, to show a
 clear message. The foreign key and the triggers catch what changes between
@@ -206,18 +234,21 @@ erDiagram
         varchar(100) brand "NOCASE, so it sorts ignoring case"
         varchar(500) description "nullable"
         varchar(8) holder_type "employee, location, or null for no holder"
-        integer holder_id "nullable, no foreign key, triggers check it"
+        integer holder_id "null if holder_type is null, else must exist in that type's table (triggers check it)"
         integer version "1 on INSERT, plus 1 on every UPDATE"
     }
 ```
 
 ## 6. SQLAlchemy models
 
-Each table is a Python class that inherits from `Base`. Each `Column(...)`
-becomes a column in the database. `relationship(Category)` lets you write
+Each table is a Python class that inherits from `Base`. `__tablename__` gives
+the table's name in the database; `ForeignKey("categories.id")` and the
+triggers use that name, not the class name. Each `Column(...)` becomes a
+column in the database. `relationship(Category)` lets you write
 `asset.category` instead of a second query. `holder` is a plain Python
-`@property`, not a relationship: it looks up the class in `HOLDERS` and calls
-`session.get()`.
+`@property`, not a relationship: `holder_type` says which class it is
+(Employee or Location) and `holder_id` says which row, so it is drawn with
+dotted arrows instead of a foreign key.
 
 `db` is a `scoped_session`: each request gets its own session the first time
 it uses `db`, and `app.py` calls `db.remove()` when the request ends.
@@ -230,35 +261,34 @@ classDiagram
         +metadata
     }
     class Category {
+        +__tablename__: categories
         +id: Integer, primary key
         +name: String 50, NOCASE, unique
     }
     class Employee {
+        +__tablename__: employees
         +holder_type: employee, class attribute
         +id: Integer, primary key
         +name: String 100
     }
     class Location {
+        +__tablename__: locations
         +holder_type: location, class attribute
         +id: Integer, primary key
         +name: String 100, NOCASE, unique
     }
     class Asset {
+        +__tablename__: assets
         +id: Integer, primary key
         +serial_number: String 100, NOCASE, unique
-        +category_id: Integer, ForeignKey
+        +category_id: Integer, ForeignKey categories.id
         +brand: String 100, NOCASE
         +description: String 500, nullable
         +holder_type: String 8, nullable
         +holder_id: Integer, nullable
         +version: Integer, version_id_col
-        +category: relationship
+        +category: relationship to Category
         +holder() Employee, Location or None
-    }
-    class HOLDERS {
-        <<dict>>
-        employee: Employee
-        location: Location
     }
     class db {
         <<scoped_session>>
@@ -274,10 +304,9 @@ classDiagram
     Base <|-- Employee
     Base <|-- Location
     Base <|-- Asset
-    Asset "*" --> "1" Category : category, loaded on first use
+    Asset "*" --> "1" Category : category relationship via category_id, loaded on first use
     Asset "*" ..> "0..1" Employee : holder when holder_type is employee
     Asset "*" ..> "0..1" Location : holder when holder_type is location
-    Asset ..> HOLDERS : holder looks up the class
     db ..> Base : loads and saves
 ```
 
@@ -494,8 +523,10 @@ flowchart TB
 order and stops at the first one that fails. A failed check shows the form
 again, keeping what the user typed. The database also refuses a duplicate
 serial number, and a category or holder that someone deleted after the
-`db.get()` check, so `commit()` can fail too. The error's message says which.
-Any other `IntegrityError` is raised again, so it shows as a 500 error with
+`db.get()` check, so `commit()` can fail too. The SQLite error code
+(`exc.orig.sqlite_errorcode`) says which constraint failed, and
+`TriggerError.from_exc()` says which trigger. Any other `IntegrityError`, such
+as a T101 bad holder_type, is raised again, so it shows as a 500 error with
 its real message.
 
 ```mermaid
@@ -510,8 +541,11 @@ flowchart TB
     REFS -- no --> E422b["422: 'Category 9 does not exist'<br/>or 'Location 9 does not exist'"]
     REFS -- yes --> COPY["copy the fields into the Asset object<br/>db.add(asset)"]
     COPY --> COMMIT{"db.commit()"}
-    COMMIT -- IntegrityError --> E409b["db.rollback()<br/>409: FOREIGN KEY: 'Category 9 does not exist'<br/>a trigger: 'Location 9 does not exist'<br/>UNIQUE: the serial number is already in use"]
-    COMMIT -- "any other IntegrityError" --> E500["db.rollback()<br/>raise it again: 500"]
+    COMMIT -- IntegrityError --> CODE{"db.rollback()<br/>which error?"}
+    CODE -- "SQLITE_CONSTRAINT_FOREIGNKEY" --> E409b["409: 'Category 9 does not exist'"]
+    CODE -- "TriggerError.HOLDER_MISSING, T102" --> E409d["409: 'Location 9 does not exist'"]
+    CODE -- "SQLITE_CONSTRAINT_UNIQUE" --> E409e["409: the serial number is already in use"]
+    CODE -- "anything else" --> E500["raise it again: 500"]
     COMMIT -- StaleDataError --> E409c["db.rollback()<br/>409: someone else changed this asset"]
     COMMIT -- ok --> DONE(["flash a message<br/>redirect to /"])
 ```

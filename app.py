@@ -24,9 +24,9 @@ app = Flask(__name__)
 app.secret_key = "dev"  # flash() keeps its messages in a cookie that Flask signs with this
 
 
-@app.teardown_appcontext
+@app.teardown_appcontext#every time a page finishes loading.
 def remove_db_session(exc=None):
-    db.remove()
+    db.remove()#every time a page finishes, this throws away that page's session
 
 
 # ------------------------------------------------------------------- helpers
