@@ -9,6 +9,7 @@ database, delete assets.sqlite and run this again.
 from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 
+from db_messages import TriggerError
 from models import DATABASE, Base, Category, engine
 
 DEFAULT_CATEGORIES = ("Laptop", "Desktop", "Monitor", "Phone", "Printer")
@@ -21,7 +22,7 @@ DEFAULT_CATEGORIES = ("Laptop", "Desktop", "Monitor", "Phone", "Printer")
 # or delete a row between the trigger's check and the write.
 #
 # RAISE(ABORT, ...) cancels the statement, and SQLAlchemy raises IntegrityError
-# with the message. app.py looks for "holder does not exist" in it.
+# with the message. app.py compares it with TriggerError (db_messages.py).
 #
 # The two holder_valid triggers make two checks, in the order written:
 # 1. holder_type must be 'employee', 'location' or NULL. (NULL NOT IN (...) is
@@ -31,44 +32,44 @@ DEFAULT_CATEGORIES = ("Laptop", "Desktop", "Monitor", "Phone", "Printer")
 # real reason. Both checks are in one trigger because SQLite does not promise
 # an order for two triggers on the same event.
 TRIGGERS = (
-    """
+    f"""
     CREATE TRIGGER IF NOT EXISTS asset_insert_holder_valid
     BEFORE INSERT ON assets
     BEGIN
-        SELECT RAISE(ABORT, 'asset holder_type must be employee or location')
+        SELECT RAISE(ABORT, '{TriggerError.BAD_HOLDER_TYPE.text}')
         WHERE NEW.holder_type NOT IN ('employee', 'location');
-        SELECT RAISE(ABORT, 'asset holder does not exist')
+        SELECT RAISE(ABORT, '{TriggerError.HOLDER_MISSING.text}')
         WHERE (NEW.holder_type IS NOT NULL OR NEW.holder_id IS NOT NULL)
           AND NOT EXISTS (SELECT 1 FROM employees WHERE NEW.holder_type = 'employee' AND id = NEW.holder_id)
           AND NOT EXISTS (SELECT 1 FROM locations WHERE NEW.holder_type = 'location' AND id = NEW.holder_id);
     END
     """,
-    """
+    f"""
     CREATE TRIGGER IF NOT EXISTS asset_update_holder_valid
     BEFORE UPDATE OF holder_type, holder_id ON assets
     BEGIN
-        SELECT RAISE(ABORT, 'asset holder_type must be employee or location')
+        SELECT RAISE(ABORT, '{TriggerError.BAD_HOLDER_TYPE.text}')
         WHERE NEW.holder_type NOT IN ('employee', 'location');
-        SELECT RAISE(ABORT, 'asset holder does not exist')
+        SELECT RAISE(ABORT, '{TriggerError.HOLDER_MISSING.text}')
         WHERE (NEW.holder_type IS NOT NULL OR NEW.holder_id IS NOT NULL)
           AND NOT EXISTS (SELECT 1 FROM employees WHERE NEW.holder_type = 'employee' AND id = NEW.holder_id)
           AND NOT EXISTS (SELECT 1 FROM locations WHERE NEW.holder_type = 'location' AND id = NEW.holder_id);
     END
     """,
-    """
+    f"""
     CREATE TRIGGER IF NOT EXISTS employee_delete_unused
     BEFORE DELETE ON employees
     WHEN EXISTS (SELECT 1 FROM assets WHERE holder_type = 'employee' AND holder_id = OLD.id)
     BEGIN
-        SELECT RAISE(ABORT, 'employee still has assets');
+        SELECT RAISE(ABORT, '{TriggerError.EMPLOYEE_HAS_ASSETS.text}');
     END
     """,
-    """
+    f"""
     CREATE TRIGGER IF NOT EXISTS location_delete_unused
     BEFORE DELETE ON locations
     WHEN EXISTS (SELECT 1 FROM assets WHERE holder_type = 'location' AND holder_id = OLD.id)
     BEGIN
-        SELECT RAISE(ABORT, 'location still has assets');
+        SELECT RAISE(ABORT, '{TriggerError.LOCATION_HAS_ASSETS.text}');
     END
     """,
 )

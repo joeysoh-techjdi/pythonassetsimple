@@ -3,9 +3,18 @@ name = "assetapp-simple"
 version = "0.1.0"
 description = "Minimal asset management app: Flask, SQLAlchemy, Pydantic and SQLite"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"  # sqlite3 error codes on IntegrityError
 dependencies = [
     "flask>=3.1",
     "pydantic>=2.12",
     "sqlalchemy>=2.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
 ]

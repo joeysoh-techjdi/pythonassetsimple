@@ -6,6 +6,7 @@
 """
 
 import math
+import sqlite3
 from collections import namedtuple
 
 from flask import Flask, abort, flash, redirect, render_template, request, url_for
@@ -15,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
 from brands import ranked_brands
+from db_messages import TriggerError
 from models import HOLDERS, Asset, Category, Employee, Location, db
 from schemas import AssetForm, CategoryForm, ListQuery, NameForm
 
@@ -182,12 +184,12 @@ def save_asset(asset):
         db.rollback()
         # Someone can delete the category or the holder between the checks
         # above and this commit. The database then refuses the asset.
-        message = str(exc.orig)
-        if "FOREIGN KEY" in message:  # assets.category_id
+        code = exc.orig.sqlite_errorcode
+        if code == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY:  # assets.category_id
             errors = {"category_id": [f"Category {data.category_id} does not exist"]}
-        elif "holder does not exist" in message:  # a trigger from init_db.py
+        elif TriggerError.from_exc(exc) is TriggerError.HOLDER_MISSING:  # a trigger from init_db.py
             errors = {"holder": [f"{data.holder_type.title()} {data.holder_id} does not exist"]}
-        elif "UNIQUE" in message:  # serial numbers are unique
+        elif code == sqlite3.SQLITE_CONSTRAINT_UNIQUE:  # serial numbers are unique
             errors = {"serial_number": [f"Serial number '{data.serial_number}' is already in use"]}
         else:  # an error we did not expect: show it as it is, not as one of the above
             raise
