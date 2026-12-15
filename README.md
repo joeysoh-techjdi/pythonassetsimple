@@ -35,6 +35,21 @@ triggers. To start again from an empty database, delete
 `assets.sqlite` and run `init_db.py` again. To keep the database somewhere
 else, set the `DATABASE` environment variable to a file path.
 
+## How it is built
+
+Model, view and controller are kept apart. The web pages never touch the
+database: Jinja sends each page's HTML with no data in it, and
+[Alpine.js](https://alpinejs.dev) components on the page call the JSON API
+and show what it returns.
+
+```
+browser ──GET /admin/employees──▶ web/        sends the HTML shell (view)
+   │
+   └──fetch /api/lists/employees─▶ api/       reads the request (controller)
+                                     └─▶ services/   the rules (model)
+                                           └─▶ models.py   the tables
+```
+
 ## Pages
 
 - `/`: the asset table. Click the Category or Brand header to sort (A to Z,
@@ -46,23 +61,49 @@ else, set the `DATABASE` environment variable to a file path.
 - `/admin/categories`, `/admin/employees`, `/admin/locations`: add, rename
   and delete. You cannot delete an item that an asset still uses.
 
+## API
+
+| Method and path                      | Does                                         |
+|--------------------------------------|----------------------------------------------|
+| `GET /api/assets`                    | a page of assets: `?sort=&order=&page=&page_size=` |
+| `GET /api/assets/options`            | categories, holders and brands for the form  |
+| `POST /api/assets`                   | add an asset                                 |
+| `GET /api/assets/<id>`               | one asset                                    |
+| `PUT /api/assets/<id>`               | edit; the body carries the `version` it read |
+| `DELETE /api/assets/<id>?version=N`  | delete, if nobody changed it since version N |
+| `GET /api/lists/<list>`              | `<list>` is categories, employees or locations |
+| `POST /api/lists/<list>`             | add `{"name": ...}`                          |
+| `GET`, `PUT`, `DELETE /api/lists/<list>/<id>` | read, rename, delete               |
+
+Errors come back as `{"errors": {"field": ["message"]}, "conflict": false}`
+with status 404, 422 (invalid) or 409 (clashes with the database or with
+someone else's change; `conflict` is true for the latter).
+
 ## Files
 
 ```
-app.py          the Flask app: every page
+app.py          creates the Flask app and registers the two blueprints
 models.py       SQLAlchemy engine, session and tables
+services/       the model's rules: assets.py, lists.py, errors.py (no Flask)
+api/            the JSON API at /api (controller)
+web/            the page routes: each sends an HTML shell (view)
+templates/      Jinja templates for those shells, with Alpine.js attributes
+static/js/      app.js starts Alpine; assets.js and admin.js are the components,
+                api.js calls the API, flash.js keeps the messages
+static/vendor/  Alpine.js 3.17.6, kept here so the app works offline
+static/         styles.css, and autocomplete.js for the Brand field
+schemas.py      Pydantic models for the API's bodies and the table's query string
+brands.py       brand suggestions, most used first
+db_messages.py  the errors the SQLite triggers raise
 init_db.py      script: creates the tables, the triggers and the default categories
 seed.py         script: adds sample locations, employees and assets
-schemas.py      Pydantic models for the forms and the table's query string
-brands.py       brand suggestions, most used first
-templates/      Jinja templates
-static/         styles.css, and autocomplete.js for the Brand field
-mermaid.md      diagrams of how the app works
+mermaid.md      diagrams of how the app works (from before the API split)
 ```
 
 ## What is different from pythonasset
 
-- No JSON API, no mypy or type hints, no tests, and no CSRF protection.
+- No mypy or type hints, and no CSRF protection.
+- The pages need JavaScript: Alpine.js gets all their data from the API.
 - Rows are deleted for real. pythonasset only marks them as deleted.
 - Each save reads the rows it depends on, then writes. If another request
   changes those rows in between, a foreign key or a SQLite trigger refuses

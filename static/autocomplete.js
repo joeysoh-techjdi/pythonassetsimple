@@ -65,6 +65,9 @@
         event.preventDefault();
         input.value = typed;
         typed = null;
+        // Setting value sends no event: tell listeners such as Alpine's x-model.
+        // This completes nothing, as only typing (insertText) does.
+        input.dispatchEvent(new Event("input", { bubbles: true }));
       }
     });
   }

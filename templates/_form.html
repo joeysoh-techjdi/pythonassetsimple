@@ -1,13 +1,25 @@
-{#- Helpers for form fields. Import with context:
-    {% import "_form.html" as f with context %} #}
+{#- Helpers for form fields. They write Alpine.js bindings, and expect the
+    component to have errors: {field: [messages]} from the API.
+    Import with: {% import "_form.html" as f %} #}
 
-{#- aria-invalid and aria-describedby for a field that has errors. #}
+{#- aria-invalid and aria-describedby while the field has errors. Alpine
+    leaves an attribute out when its value is null. #}
 {% macro invalid(name) -%}
-  {% if errors.get(name) %} aria-invalid="true" aria-describedby="{{ name }}-error"{% endif %}
+  :aria-invalid="errors.{{ name }} ? 'true' : null"
+  :aria-describedby="errors.{{ name }} ? '{{ name }}-error' : null"
 {%- endmacro %}
 
 {% macro field_errors(name) -%}
-  {% if errors.get(name) -%}
-    <p id="{{ name }}-error" class="error field-error">{{ errors[name] | join(" ") }}</p>
-  {%- endif %}
+  <p id="{{ name }}-error" class="error field-error" x-show="errors.{{ name }}" x-cloak
+    x-text="errors.{{ name }}?.join(' ')"></p>
+{%- endmacro %}
+
+{#- Errors about the whole form, and anything else in caller(). #}
+{% macro form_errors() -%}
+  <div class="error page-error" role="alert" x-show="errors._form" x-cloak>
+    <template x-for="message in errors._form ?? []">
+      <p x-text="message"></p>
+    </template>
+    {%- if caller %}{{ caller() }}{% endif %}
+  </div>
 {%- endmacro %}

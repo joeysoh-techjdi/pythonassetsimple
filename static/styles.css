@@ -1,6 +1,5 @@
 /* Started from the NestJS app's public/styles.css: system fonts, zebra rows,
-   dark-scheme support. The rules for its JavaScript dialogs and autocomplete
-   are gone; these pages are plain HTML forms. */
+   dark-scheme support. */
 
 :root {
   color-scheme: light dark;
@@ -520,4 +519,10 @@ td.message-row {
   .fields label:not(:first-child) {
     margin-top: 0.5rem;
   }
+}
+
+/* Alpine.js removes x-cloak once it has set a part up, so parts that wait
+   for data do not show their empty state first. */
+[x-cloak] {
+  display: none !important;
 }

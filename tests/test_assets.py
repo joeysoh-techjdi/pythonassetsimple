@@ -1,70 +1,112 @@
+"""The JSON API: what the web pages call."""
+
 from sqlalchemy import select, text
 
 from models import Asset, db, engine
 
 
 def post_asset(client, **overrides):
-    form = {"serial_number": "SN1", "category_id": "1", "brand": "Dell",
+    body = {"serial_number": "SN1", "category_id": "1", "brand": "Dell",
             "holder": "", "description": ""}
-    form.update(overrides)
-    return client.post("/assets/new", data=form)
+    body.update(overrides)
+    return client.post("/api/assets", json=body)
 
 
 def test_add_asset(client):
     r = post_asset(client)
-    assert r.status_code == 302
+    assert r.status_code == 201
+    assert r.json["serial_number"] == "SN1"
     assert db.scalar(select(Asset.serial_number)) == "SN1"
 
 
 def test_add_asset_with_holder(client, holders):
     r = post_asset(client, holder="employee:1")
-    assert r.status_code == 302
-    asset = db.scalar(select(Asset))
-    assert (asset.holder_type, asset.holder_id) == ("employee", 1)
+    assert r.status_code == 201
+    assert (r.json["holder_type"], r.json["holder_name"]) == ("employee", "Ann")
 
 
 def test_missing_field_is_422(client):
     r = post_asset(client, brand="")
     assert r.status_code == 422
-    assert b"This field is required." in r.data
+    assert r.json["errors"]["brand"] == ["This field is required."]
 
 
 def test_duplicate_serial_is_409(client):
     post_asset(client)
     r = post_asset(client, serial_number="sn1")  # NOCASE collation
     assert r.status_code == 409
-    assert b"already in use" in r.data
+    assert "already in use" in r.json["errors"]["serial_number"][0]
 
 
 def test_unknown_holder_is_422(client, holders):
     r = post_asset(client, holder="employee:999")
     assert r.status_code == 422
-    assert b"Employee 999 does not exist" in r.data
+    assert r.json["errors"]["holder"] == ["Employee 999 does not exist"]
+
+
+def test_list_assets_pages_and_sorts(client):
+    for n, brand in enumerate(["b", "a", "c"]):
+        post_asset(client, serial_number=f"SN{n}", brand=brand)
+    r = client.get("/api/assets?sort=brand&order=desc&page_size=2&page=9")
+    assert (r.json["total"], r.json["pages"], r.json["page"]) == (3, 2, 2)  # page 9 gives the last
+    assert [a["brand"] for a in r.json["items"]] == ["a"]
+
+
+def test_edit_asset(client):
+    post_asset(client)
+    r = client.put("/api/assets/1", json={
+        "serial_number": "SN1", "category_id": 1, "brand": "HP", "version": 1})
+    assert r.status_code == 200
+    assert (r.json["brand"], r.json["version"]) == ("HP", 2)
 
 
 def test_stale_edit_is_409(client):
     post_asset(client)
     with engine.begin() as c:  # someone else saves it first
         c.execute(text("UPDATE assets SET version = version + 1"))
-    r = client.post("/assets/1/edit", data={
-        "serial_number": "SN1", "category_id": "1", "brand": "HP",
-        "holder": "", "description": "", "version": "1"})
+    r = client.put("/api/assets/1", json={
+        "serial_number": "SN1", "category_id": "1", "brand": "HP", "version": 1})
     assert r.status_code == 409
+    assert r.json["conflict"] is True
 
 
 def test_stale_delete_is_refused(client):
     post_asset(client)
-    client.post("/assets/1/delete", data={"version": "0"})
+    r = client.delete("/api/assets/1?version=0")
+    assert r.status_code == 409
     assert db.scalar(select(Asset.id)) == 1
+
+
+def test_delete_asset(client):
+    post_asset(client)
+    assert client.delete("/api/assets/1?version=1").status_code == 200
+    assert client.get("/api/assets/1").status_code == 404
 
 
 def test_cannot_delete_category_in_use(client):
     post_asset(client)
-    r = client.post("/admin/categories/1/delete", follow_redirects=True)
-    assert b"is used by 1 asset" in r.data
+    r = client.delete("/api/lists/categories/1")
+    assert r.status_code == 409
+    assert "is used by 1 asset" in r.json["errors"]["_form"][0]
 
 
 def test_admin_duplicate_location_is_409(client, holders):
-    r = client.post("/admin/locations", data={"name": "hq"})
+    r = client.post("/api/lists/locations", json={"name": "hq"})
     assert r.status_code == 409
-    assert b"already exists" in r.data
+    assert "already exists" in r.json["errors"]["name"][0]
+
+
+def test_rename_item(client, holders):
+    r = client.put("/api/lists/employees/1", json={"name": "Bea"})
+    assert r.json == {"id": 1, "name": "Bea"}
+
+
+def test_unknown_list_is_404(client):
+    assert client.get("/api/lists/nope").status_code == 404
+    assert client.get("/admin/nope").status_code == 404
+
+
+def test_pages_render(client):
+    for url in ["/", "/assets/new", "/assets/1/edit", "/admin/categories",
+                "/admin/categories/1/edit"]:
+        assert client.get(url).status_code == 200, url

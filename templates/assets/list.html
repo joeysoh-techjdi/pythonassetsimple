@@ -1,86 +1,75 @@
 {% extends "base.html" %}
 {% block title %}Assets{% endblock %}
 
+{#- A paging button: a link when enabled, else a greyed-out label.
+    page and enabled are JavaScript expressions. #}
 {% macro page_link(label, page, enabled) -%}
-  {% if enabled -%}
-    <a href="{{ list_url(page=page) }}" class="btn btn-small">{{ label }}</a>
-  {%- else -%}
-    <span class="btn btn-small" aria-disabled="true">{{ label }}</span>
-  {%- endif %}
+  <a :href="url({ page: {{ page }} })" class="btn btn-small" x-show="{{ enabled }}">{{ label }}</a>
+  <span class="btn btn-small" aria-disabled="true" x-show="!({{ enabled }})">{{ label }}</span>
 {%- endmacro %}
 
 {% block content %}
-  <div class="table-wrap">
-    <table>
-      <thead>
-        <tr>
-          <th scope="col" class="col-id">ID</th>
-          <th scope="col">Serial number</th>
-          {#- These sort the table when clicked: A to Z, then Z to A, then back
-              to ID order. aria-sort says how it is sorted. #}
-          {% for column, label in [("category", "Category"), ("brand", "Brand")] %}
-            <th scope="col"
-              {%- if query.sort == column %} aria-sort="{{ 'ascending' if query.order == 'asc' else 'descending' }}"{% endif %}>
-              <a href="{{ sort_url(column) }}" class="sort-link">{{ label }}</a>
-            </th>
-          {% endfor %}
-          <th scope="col">Held by</th>
-          <th scope="col">Description</th>
-          <th scope="col" class="col-actions">Actions</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for asset in assets %}
+  <div x-data="assetTable">
+    <div class="table-wrap">
+      <table>
+        <thead>
           <tr>
-            <td class="col-id">{{ asset.id }}</td>
-            <td class="col-text">{{ asset.serial_number }}</td>
-            <td>{{ asset.category.name if asset.category else "" }}</td>
-            <td>{{ asset.brand }}</td>
-            <td>
-              {%- if asset.holder -%}
-                {{ asset.holder.name }}{% if asset.holder_type == "employee" %} (on loan){% endif %}
-              {%- endif -%}
-            </td>
-            <td class="col-description">{{ asset.description or "" }}</td>
-            <td class="col-actions">
-              <a href="{{ url_for('edit_asset', asset_id=asset.id) }}" class="btn btn-small">Edit</a>
-              {#- tojson makes the text a safe JavaScript string; it needs the
-                  attribute in single quotes. #}
-              <form method="post" action="{{ url_for('delete_asset', asset_id=asset.id) }}" class="inline"
-                onsubmit='return confirm({{ ("Delete asset " ~ asset.serial_number ~ "?") | tojson }})'>
-                <input type="hidden" name="version" value="{{ asset.version }}">
-                {% for key, value in return_fields.items() %}
-                  <input type="hidden" name="{{ key }}" value="{{ value }}">
-                {% endfor %}
-                <button type="submit" class="btn btn-small btn-danger">Delete</button>
-              </form>
-            </td>
+            <th scope="col" class="col-id">ID</th>
+            <th scope="col">Serial number</th>
+            {#- These sort the table when clicked: A to Z, then Z to A, then back
+                to ID order. aria-sort says how it is sorted. #}
+            {% for column, label in [("category", "Category"), ("brand", "Brand")] %}
+              <th scope="col" :aria-sort="ariaSort('{{ column }}')">
+                <a :href="sortUrl('{{ column }}')" class="sort-link">{{ label }}</a>
+              </th>
+            {% endfor %}
+            <th scope="col">Held by</th>
+            <th scope="col">Description</th>
+            <th scope="col" class="col-actions">Actions</th>
           </tr>
-        {% else %}
-          <tr>
+        </thead>
+        <tbody>
+          <template x-for="asset in items" :key="asset.id">
+            <tr>
+              <td class="col-id" x-text="asset.id"></td>
+              <td class="col-text" x-text="asset.serial_number"></td>
+              <td x-text="asset.category ?? ''"></td>
+              <td x-text="asset.brand"></td>
+              <td x-text="holderText(asset)"></td>
+              <td class="col-description" x-text="asset.description"></td>
+              <td class="col-actions">
+                <a :href="`/assets/${asset.id}/edit`" class="btn btn-small">Edit</a>
+                <button type="button" class="btn btn-small btn-danger" @click="remove(asset)">Delete</button>
+              </td>
+            </tr>
+          </template>
+          <tr x-show="!loaded">
+            <td colspan="7" class="message-row">Loading…</td>
+          </tr>
+          <tr x-show="loaded && !items.length" x-cloak>
             <td colspan="7" class="message-row">No assets yet.</td>
           </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
+        </tbody>
+      </table>
+    </div>
 
-  {% if total %}
-    <nav class="pagination" aria-label="Pages">
+    <nav class="pagination" aria-label="Pages" x-show="total" x-cloak>
       <p class="page-size">Rows per page:
-        {%- for size in (10, 20) %}
-          {% if size == query.page_size %}<strong>{{ size }}</strong>
-          {%- else %}<a href="{{ list_url(page_size=size, page=1) }}">{{ size }}</a>{% endif %}
-        {%- endfor %}
+        <template x-for="size in [10, 20]">
+          <span>
+            <strong x-show="size === query.page_size" x-text="size"></strong>
+            <a x-show="size !== query.page_size" :href="url({ page_size: size, page: 1 })" x-text="size"></a>
+          </span>
+        </template>
       </p>
-      <p class="page-status">Showing {{ first }}–{{ last }} of {{ total }}</p>
+      <p class="page-status" x-text="`Showing ${first}–${last} of ${total}`"></p>
       <div class="page-buttons">
-        {{ page_link("First", 1, query.page > 1) }}
-        {{ page_link("Previous", query.page - 1, query.page > 1) }}
-        <span class="page-number">Page {{ query.page }} of {{ pages }}</span>
-        {{ page_link("Next", query.page + 1, query.page < pages) }}
-        {{ page_link("Last", pages, query.page < pages) }}
+        {{ page_link("First", "1", "query.page > 1") }}
+        {{ page_link("Previous", "query.page - 1", "query.page > 1") }}
+        <span class="page-number" x-text="`Page ${query.page} of ${pages}`"></span>
+        {{ page_link("Next", "query.page + 1", "query.page < pages") }}
+        {{ page_link("Last", "pages", "query.page < pages") }}
       </div>
     </nav>
-  {% endif %}
+  </div>
 {% endblock %}
