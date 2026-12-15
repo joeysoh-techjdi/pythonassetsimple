@@ -11,6 +11,7 @@ Each link goes to the changes made after that commit, oldest first.
 
 - [fd4054e updated mermaid for the API and Alpine architecture, added a section on every file](#fd4054e)
 - [b9e0c37 handle server-down and failed loads in the UI, JSON errors under /api, fewer queries for the asset table](#b9e0c37)
+- [2b91456 added mcp server for claude desktop that calls the json api, fixed asset form options import, changes.md contents links, moved changes.md rules to global claude.md](#2b91456)
 
 <a id="fd4054e"></a>
 
@@ -575,3 +576,123 @@ turn count, and not the user's own edits. Each one must be named on a
 changed in the turn, and the Contents links, anchors and headings must match.
 If not, Claude is told what is missing and must carry on. A second failure
 ends the turn with a warning to the user instead, so the hook cannot loop.
+
+<a id="2b91456"></a>
+
+## 2b91456 added mcp server for claude desktop that calls the json api, fixed asset form options import, changes.md contents links, moved changes.md rules to global claude.md
+
+### update_asset requires the holder (your own edit)
+
+**Files:** `mcp_server.py`
+
+**Why:** this is your edit, logged here so that every changed file has an
+entry. `update_asset` replaces every field of an asset, so a holder the agent
+leaves out would be cleared without the agent meaning to. Now the agent must
+send `holder` on every update: the current one to keep it, or `null` to clear
+it.
+
+**How:** MCPServer builds each tool's input schema from the function's type
+hints. A parameter with no default goes into the schema's `required` list, so
+the client (and Claude) sees that it must send it. `str | None` keeps `null`
+as an allowed value, so "a null holder clears it" in the docstring is still
+true. `description` keeps its `""` default. The `list_assets` docstring also
+says that the API drops invalid parameters, so the agent knows a bad `sort`
+is ignored and not an error.
+
+```diff
+ def list_assets(
+-    total, page and pages: call again with the next page to see more."""
++    total, page and pages: call again with the next page to see more. Invalid parameters are dropped by the API."""
+ def update_asset(
+-    holder: str | None = None,
++    holder: str | None,
+     description: str = "",
+```
+
+### The MCP tests call the tools through an MCP client, as an agent does
+
+**Files:** `tests/test_mcp_server.py`
+
+**Why:** you asked for the MCP server tests to use an MCP client to simulate
+an actual agent calling the tools. Most of the old tests called the Python
+functions directly (`mcp_server.create_asset(...)`). That skips everything
+MCP adds between Claude and the function: the JSON-RPC `tools/call` message,
+the check of the arguments against the tool's input schema, and the
+conversion of the result or `ToolError` into MCP content. Two of them also
+broke when `holder` in `update_asset` stopped having a default.
+
+**How:** every test now goes through an `mcp.Client` session. An `Agent`
+helper does what Claude does with a result. `use()` checks that `is_error` is
+false and parses the JSON text in `content[0]`: a tool that returns a `dict`
+has no structured content, so the agent reads text. `fails()` checks that
+`is_error` is true and returns the message the agent would read. The tests
+are now `async` because the client is. anyio's pytest plugin, installed with
+`mcp`, runs every test marked `pytest.mark.anyio`, and the `anyio_backend`
+fixture picks asyncio. The `agent` fixture is an async generator fixture: it
+opens the session, yields the `Agent`, and closes the session after the test.
+
+The tests read as an agent's tasks:
+
+- What the agent learns before it calls anything: the server's instructions,
+  11 tools, their read-only and destructive annotations, and the input
+  schemas built from the type hints (`required`, `"type": "integer"`, the
+  `Literal` as an `enum`).
+- "Give Ann a Dell laptop": look up the category and employee ids by name
+  with `asset_options`, then `create_asset`.
+- Read, edit and delete with the version from `get_asset`.
+- A stale version: the error says "Read the item again", the agent does,
+  and the retry works.
+- Paging with `page` and `page_size`. Managing locations, including the
+  refusal to delete one that an asset still uses.
+- Bad arguments (`list_name="printers"`, `asset_id="the Dell one"`) are
+  refused by Pydantic's schema check before the tool function runs.
+- API errors and "the app is not running" reach the agent as error text.
+
+Most tests connect in-process (`Client(mcp_server.server)`), and
+`httpx.WSGITransport` sends the tools' HTTP requests straight to the Flask
+app. `test_over_stdio` runs the whole path the way Claude Desktop runs it.
+Werkzeug's `make_server` serves the Flask app on a free port in a thread.
+`StdioServerParameters` starts `mcp_server.py` as a child process with
+`ASSET_API_URL` pointing at that port. The client then talks to it over its
+stdin and stdout. The child's stderr log goes to a temporary file through
+`stdio_client(params, errlog=...)`.
+
+```diff
++pytestmark = pytest.mark.anyio
++
++class Agent:
++    async def use(self, tool, **arguments):
++        result = await self.session.call_tool(tool, arguments)
++        assert not result.is_error, result.content[0].text
++        return json.loads(result.content[0].text)
++
++    async def fails(self, tool, **arguments):
++        result = await self.session.call_tool(tool, arguments)
++        assert result.is_error, result.content[0].text
++        return result.content[0].text
++
++@pytest.fixture
++async def agent(fresh_db, monkeypatch):
++    test_client = httpx.Client(transport=httpx.WSGITransport(app=app), base_url="http://test/api")
++    monkeypatch.setattr(mcp_server, "client", test_client)
++    async with Client(mcp_server.server) as session:
++        yield Agent(session)
++
++async def test_stale_version_tells_the_agent_how_to_recover(agent, holders):
++    ...
++    error = await agent.fails("delete_asset", asset_id=created["id"], version=created["version"])
++    assert "Read the item again" in error
++    fresh = await agent.use("get_asset", asset_id=created["id"])
++    await agent.use("delete_asset", asset_id=fresh["id"], version=fresh["version"])
++
++async def test_over_stdio(api_url, tmp_path):
++    params = StdioServerParameters(command=sys.executable, args=["mcp_server.py"],
++                                   env={"ASSET_API_URL": api_url}, cwd=ROOT)
++    with open(tmp_path / "stderr.txt", "w") as errlog:
++        async with Client(stdio_client(params, errlog=errlog)) as session:
+-def test_asset_crud(api, holders):
+-    created = mcp_server.create_asset("SN1", 1, "Dell", holder="employee:1")
+-    asset = mcp_server.get_asset(created["id"])
+-    updated = mcp_server.update_asset(asset["id"], asset["version"], "SN1", 1, "Lenovo",
+-                                      holder=asset["holder"])
+```

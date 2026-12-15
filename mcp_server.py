@@ -102,7 +102,7 @@ def list_assets(
     page_size: int = 20,
 ) -> dict:
     """One page of the asset table (page_size 1 to 100). The result has items,
-    total, page and pages: call again with the next page to see more."""
+    total, page and pages: call again with the next page to see more. Invalid parameters are dropped by the API."""
     params = {"sort": sort, "order": order, "page": page, "page_size": page_size}
     return call("GET", "/assets", params=params)
 
@@ -142,7 +142,7 @@ def update_asset(
     serial_number: str,
     category_id: int,
     brand: str,
-    holder: str | None = None,
+    holder: str | None,
     description: str = "",
 ) -> dict:
     """Replaces every field of an asset. Read it with get_asset first, copy the
