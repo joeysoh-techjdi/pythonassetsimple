@@ -85,6 +85,75 @@ with status 404, 422 (invalid) or 409 (clashes with the database or with
 someone else's change; `conflict` is true for the latter). Flask's own errors
 under `/api` (an unknown URL, a wrong method, a crash) use the same shape.
 
+## Use it from Claude Desktop (MCP)
+
+`mcp_server.py` is an [MCP](https://modelcontextprotocol.io) server. MCP is
+the protocol Claude uses to find and call tools outside itself. With it,
+Claude Desktop can list, add, edit and delete assets, categories, employees
+and locations when you ask in a chat.
+
+Each tool sends one request to the JSON API above, the same calls the web
+pages make. So the Flask app must be running whenever Claude uses the tools:
+
+```powershell
+uv run flask run                 # keep this running
+```
+
+Claude Desktop starts `mcp_server.py` itself, as a child process, and talks
+to it over stdin and stdout. Register it in Claude Desktop's config file,
+then quit Claude Desktop from the tray icon and open it again:
+
+```json
+{
+  "mcpServers": {
+    "assets": {
+      "command": "C:\\Python314\\Scripts\\uv.exe",
+      "args": ["run", "--directory", "E:\\proj\\pythonassetsimple",
+               "python", "mcp_server.py"]
+    }
+  }
+}
+```
+
+- `command` is the full path to `uv` (find it with `where.exe uv`). Claude
+  Desktop does not always see the same `PATH` as your terminal.
+- The config file is `%APPDATA%\Claude\claude_desktop_config.json`. Claude
+  Desktop from the Microsoft Store keeps it in
+  `%LOCALAPPDATA%\Claude-Data\<package name>\claude_desktop_config.json`
+  instead. Settings > Developer > Edit Config opens the right one.
+- To use an API at another address, add
+  `"env": {"ASSET_API_URL": "http://127.0.0.1:5000/api"}`.
+
+The tools: `list_assets`, `get_asset`, `asset_options`, `create_asset`,
+`update_asset`, `delete_asset`, and `list_items`, `get_item`, `add_item`,
+`rename_item`, `delete_item` for the three lists. They take the same values
+as the API, and the API's error messages come back to Claude word for word.
+Edits and deletes need the asset's `version`, as in the web pages.
+
+### Why through the API, and not straight to the services or the database
+
+The MCP server could import `services/` and call it directly, like `api/`
+does. It goes through HTTP instead, for these reasons:
+
+- **One door into the data.** Every change, from a page or from Claude,
+  passes the same routes, the same JSON checks and the same error handling.
+  A rule added to the API later applies to Claude too, with no second copy.
+- **Same behaviour as the pages.** Optimistic locking, the 404, 409 and 422
+  errors, and the error texts are exactly what a user sees in the browser.
+  This makes it a good way to learn the API: Claude is just another client.
+- **One process owns the database.** Only Flask opens `assets.sqlite`. Two
+  processes writing the same SQLite file work, but each holds its own
+  session and can wait on the other's locks.
+- **It can move.** Set `ASSET_API_URL`, and the same MCP server works with
+  the app on another computer.
+
+The cost: Flask must be running. If it is not, every tool answers "The
+asset app is not answering at ... Start it with: uv run flask run".
+
+Calling `services/` directly would remove that need, and would suit an app
+with no web server at all. Writing SQL in the MCP server would skip the
+services' rules, and is the one choice to avoid.
+
 ## Files
 
 ```
@@ -101,6 +170,7 @@ static/         styles.css, and autocomplete.js for the Brand field
 schemas.py      Pydantic models for the API's bodies and the table's query string
 brands.py       brand suggestions, most used first
 db_messages.py  the errors the SQLite triggers raise
+mcp_server.py   MCP server for Claude Desktop: its tools call the JSON API
 init_db.py      script: creates the tables, the triggers and the default categories
 seed.py         script: adds sample locations, employees and assets
 mermaid.md      diagrams of how the app works, and what every file does

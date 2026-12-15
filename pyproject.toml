@@ -6,6 +6,8 @@ readme = "README.md"
 requires-python = ">=3.11"  # sqlite3 error codes on IntegrityError
 dependencies = [
     "flask>=3.1",
+    "httpx>=0.29.0",
+    "mcp>=2.3.0",
     "pydantic>=2.12",
     "sqlalchemy>=2.0",
 ]

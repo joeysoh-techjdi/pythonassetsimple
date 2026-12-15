@@ -5,6 +5,15 @@ how it works now. Each section is a commit. A change is listed under the
 commit that was current just before the change was made. `CLAUDE.md` says how
 to keep this file up to date.
 
+## Contents
+
+Each link goes to the changes made after that commit, oldest first.
+
+- [fd4054e updated mermaid for the API and Alpine architecture, added a section on every file](#fd4054e)
+- [b9e0c37 handle server-down and failed loads in the UI, JSON errors under /api, fewer queries for the asset table](#b9e0c37)
+
+<a id="fd4054e"></a>
+
 ## fd4054e updated mermaid for the API and Alpine architecture, added a section on every file
 
 ### API calls no longer fail silently when the server is down
@@ -398,3 +407,171 @@ to fix, so they are unchanged.
 `CLAUDE.md` tells Claude to log every code change here, under the commit that
 was current before the change. This file starts with the changes made on top
 of `fd4054e`.
+
+<a id="b9e0c37"></a>
+
+## b9e0c37 handle server-down and failed loads in the UI, JSON errors under /api, fewer queries for the asset table
+
+### Asset form options: import Employee and Location again
+
+**Files:** `services/assets.py`, `tests/test_assets.py`
+
+**Why:** `GET /api/assets/options` answered 500 with `NameError: name
+'Location' is not defined`, so the asset form could not load its choices.
+The entry "fewer queries for the asset table" in this commit replaced the
+holder queries with `load_holders()`, and removed `Employee` and `Location`
+from the import, but `form_options()` still uses both. No test called the
+endpoint, so the tests still passed.
+
+**How:** the import names them again. A new test, `test_form_options`,
+calls the endpoint and checks the employees, the locations and the brand
+order, so a missing name now fails a test. In Python, a missing import shows
+only when that line runs, not when the module loads.
+
+```diff
+-from models import HOLDERS, Asset, Category, db
++from models import HOLDERS, Asset, Category, Employee, Location, db
+```
+
+```diff
++def test_form_options(client, holders):
++    post_asset(client)
++    r = client.get("/api/assets/options")
++    assert r.status_code == 200
++    assert r.json["employees"] == [{"id": 1, "name": "Ann"}]
++    assert r.json["locations"] == [{"id": 1, "name": "HQ"}]
++    assert r.json["brands"][0] == "Dell"  # the brand in use comes first
+```
+
+### MCP server for Claude Desktop
+
+**Files:** `mcp_server.py`, `tests/test_mcp_server.py`, `pyproject.toml`,
+`uv.lock`, `README.md`, `mermaid.md`
+
+**Why:** the user wanted Claude Desktop, on the same Windows computer, to
+add, read, edit and delete data in this app, preferably through the API
+calls the app already has.
+
+**How:** `mcp_server.py` is an MCP server built with the official `mcp`
+package (version 2, where the class is `MCPServer`; version 1 called it
+`FastMCP`). MCP is the protocol Claude uses to discover and call tools.
+Claude Desktop starts the file as a child process and sends JSON-RPC
+messages over its stdin and stdout (the stdio transport).
+
+- `@server.tool()` turns a plain function into a tool. The SDK builds the
+  tool's input schema from the type hints, so `Literal["categories",
+  "employees", "locations"]` becomes an enum Claude must pick from, and the
+  docstring becomes the description Claude reads to choose a tool.
+- Each of the 11 tools sends one HTTP request to `/api` with `httpx`, the
+  same request the browser sends with `fetch`. The MCP server has no rules
+  of its own: the API and the services check everything. README.md explains
+  why this is better here than calling `services/` directly.
+- `call()` turns every failure into a `ToolError`. The SDK shows a
+  `ToolError`'s message to Claude, but shows any other exception only as
+  "Error executing tool". So the API's `{"errors": ..., "conflict": ...}`
+  becomes plain lines, such as `category_id: Category 99 does not exist`, and
+  a refused connection becomes "Start it with: uv run flask run".
+- `ToolAnnotations` tell Claude Desktop which tools only read
+  (`readOnlyHint`), which only add (`destructiveHint=False`), and which can
+  overwrite or delete. The client can use them to decide what to ask the
+  user before running.
+- `update_asset` sends every field, like `PUT /api/assets/<id>`, with the
+  version Claude read. So optimistic locking works for Claude as it does
+  for the pages: a stale version gets a 409.
+- The tests swap the module's `client` for one with `httpx.WSGITransport`,
+  which calls the Flask app in the same process: no server, no port. One
+  test calls a tool through `mcp.Client`, the way Claude Desktop does, to
+  check that an API error arrives as an error result with its message.
+
+```diff
++client = httpx.Client(base_url=API_URL, timeout=10)
++server = MCPServer("assets", instructions=(...))
++
++READ = ToolAnnotations(readOnlyHint=True)
++ADD = ToolAnnotations(readOnlyHint=False, destructiveHint=False)
++CHANGE = ToolAnnotations(readOnlyHint=False, destructiveHint=True)
++
++def call(method, path, **kwargs):
++    try:
++        response = client.request(method, path, **kwargs)
++    except httpx.TransportError:
++        raise ToolError(
++            f"The asset app is not answering at {API_URL}. "
++            "Start it with: uv run flask run"
++        ) from None
++    try:
++        body = response.json()
++    except ValueError:
++        raise ToolError(...) from None
++    if response.is_error:
++        raise ToolError(error_text(response.status_code, body))
++    return body
++
++@server.tool(annotations=CHANGE)
++def update_asset(asset_id: int, version: int, serial_number: str,
++                 category_id: int, brand: str, holder: str | None = None,
++                 description: str = "") -> dict:
++    body = {"version": version, "serial_number": serial_number, ...}
++    return call("PUT", f"/assets/{asset_id}", json=body)
++
++if __name__ == "__main__":
++    server.run()  # stdio
+```
+
+```diff
+ dependencies = [
+     "flask>=3.1",
++    "httpx>=0.29.0",
++    "mcp>=2.3.0",
+     "pydantic>=2.12",
+```
+
+```diff
++@pytest.fixture
++def api(fresh_db, monkeypatch):
++    test_client = httpx.Client(transport=httpx.WSGITransport(app=app), base_url="http://test/api")
++    monkeypatch.setattr(mcp_server, "client", test_client)
+```
+
+README.md has a new section on setting up Claude Desktop and on why the
+server goes through the API. mermaid.md adds the server to the system
+overview and to the file tables.
+
+### changes.md gets a contents list, and CLAUDE.md makes logging a hard rule
+
+**Files:** `CLAUDE.md`, `changes.md`
+
+The user asked for two things. First, CLAUDE.md should make it clear that
+`changes.md` must always be updated. Its rule is now "Rule 1" at the top,
+marked as required, with a check to run before finishing: every file in
+`git status` must be named on a `**Files:**` line. Second, the top of
+`changes.md` should have a link to each commit's batch of changes. It now has
+a `## Contents` list. Each section has an anchor named after its short hash,
+such as `<a id="b9e0c37"></a>`, and each link points to one, such as
+`(#b9e0c37)`. CLAUDE.md says how to add both for a new section. `CLAUDE.md`
+now counts as a doc that needs a short entry, like `README.md` and
+`mermaid.md`.
+
+### The changes.md rules move to the global CLAUDE.md, with a hook that checks them
+
+**Files:** `CLAUDE.md`
+
+The user asked for the changes.md hook to apply to every Claude project, and
+gave a Google Doc with the rules to use instead of this project's CLAUDE.md.
+The doc's rules are now `~/.claude/CLAUDE.md`, which Claude reads in every
+project. They are the rules this file had, made general: any file counts, any
+`*.md` change needs a short entry, a project can opt out with a
+`.no-changes-log` file, and a repository with no commits uses a `no-commits`
+section. This project's `CLAUDE.md` keeps only what is its own: the
+instruction to explain the Flask, SQLAlchemy, Pydantic and Alpine.js ideas
+behind each change.
+
+The hook, `~/.claude/hooks/changes_log.py`, is outside this repository and
+runs twice in every turn. When the user sends a prompt, it records a
+fingerprint of every uncommitted file. When Claude tries to finish, it
+compares the files with those fingerprints, so only the files changed in that
+turn count, and not the user's own edits. Each one must be named on a
+`**Files:**` line in the current commit's section, `changes.md` must have
+changed in the turn, and the Contents links, anchors and headings must match.
+If not, Claude is told what is missing and must carry on. A second failure
+ends the turn with a warning to the user instead, so the hook cannot loop.

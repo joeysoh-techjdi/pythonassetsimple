@@ -85,7 +85,8 @@ One Flask process serves three things: the HTML pages, the static files, and
 a JSON API under `/api`. The pages arrive with no data in them. Alpine.js
 components on each page call the API with `fetch` and draw what it returns.
 Everything is kept in one SQLite file. Two terminal commands work on the
-database without the web server.
+database without the web server. Claude Desktop reaches the same API
+through `mcp_server.py`, which it starts as a child process.
 
 ```mermaid
 flowchart LR
@@ -109,7 +110,11 @@ flowchart LR
         ORM["SQLAlchemy session and models<br/>models.py"]
     end
     DB[("SQLite file<br/>assets.sqlite")]
+    CLAUDE["Claude Desktop"]
+    MCP["mcp_server.py<br/>MCP tools"]
 
+    CLAUDE -- "MCP over stdin and stdout" --> MCP
+    MCP -- "httpx: GET, POST, PUT, DELETE<br/>JSON" --> API
     PAGES -- "GET a page" --> WEB
     WEB -- "render the empty page" --> JINJA
     JINJA -- "HTML" --> PAGES
@@ -237,6 +242,7 @@ section 3.
 | `api/__init__.py` | API | Creates the `api` blueprint under `/api`. Turns every `ServiceError`, and Flask's own errors under `/api`, into a JSON error response. Reads a request's JSON body. | `bp`, `service_error()`, `http_error()`, `http_error_messages()`, `HTTP_ERRORS`, `json_body()` |
 | `api/assets.py` | API | The `/api/assets` routes. Each one reads the request and calls one function in `services/assets.py`. | `list_assets()`, `asset_options()`, `create_asset()`, `get_asset()`, `update_asset()`, `delete_asset()`, `parse_query()` |
 | `api/lists.py` | API | The `/api/lists/<list_name>` routes. Each one calls one function in `services/lists.py`. | `list_items()`, `add_item()`, `get_item()`, `rename_item()`, `delete_item()` |
+| `mcp_server.py` | Client | The MCP server Claude Desktop starts. Each tool sends one HTTP request to the JSON API with httpx, like the browser does with `fetch`, and turns an API error into a `ToolError` that Claude can read. Not part of the Flask app. | `server`, `client`, `call()`, `error_text()`, the 11 tools |
 | `web/__init__.py` | Pages | The page routes. Each one sends a page's HTML with no data in it. Sends a 404 for an admin list that does not exist. | `bp`, `list_assets()`, `new_asset()`, `edit_asset()`, `admin_home()`, `admin_list()`, `admin_rename()` |
 
 ### Python: scripts and tests
@@ -247,6 +253,7 @@ section 3.
 | `seed.py` | Script, optional: adds sample locations and employees, then random assets. | `add_sample_data()`, `add_missing()`, `LOCATIONS`, `EMPLOYEES`, `CATALOG` |
 | `tests/conftest.py` | Points the app at a temporary database before anything imports `models.py`, and gives each test a fresh database and a test client. | fixtures `fresh_db`, `client`, `holders` |
 | `tests/test_assets.py` | Tests the JSON API: add, edit, delete, sort and page, and each error status. Also checks that every page loads. | `post_asset()` and the `test_...` functions |
+| `tests/test_mcp_server.py` | Tests the MCP tools against the Flask app in the same process, through `httpx.WSGITransport`: add, edit and delete, a stale version, the API not running, and the tool hints. | fixture `api`, `call_tool()` and the `test_...` functions |
 | `tests/test_triggers.py` | Tests the SQLite triggers with plain SQL, without Flask. | `raises()`, `insert_asset()`, `set_holder()` and the `test_...` functions |
 
 ### Templates (the pages layer, on the server)
@@ -278,7 +285,7 @@ section 3.
 
 | File | What it does |
 | --- | --- |
-| `pyproject.toml` | The project's name, its Python version, its packages (Flask, Pydantic, SQLAlchemy, and pytest for development), and pytest's settings. |
+| `pyproject.toml` | The project's name, its Python version, its packages (Flask, Pydantic, SQLAlchemy, mcp and httpx for the MCP server, and pytest for development), and pytest's settings. |
 | `uv.lock` | The exact package versions `uv sync` installs. Written by uv, not by hand. |
 | `.gitignore` | Files git leaves out: the SQLite database, Python caches and the `.venv` folder. |
 

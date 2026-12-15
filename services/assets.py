@@ -10,7 +10,7 @@ from sqlalchemy.orm.exc import StaleDataError
 
 from brands import ranked_brands
 from db_messages import TriggerError
-from models import HOLDERS, Asset, Category, db
+from models import HOLDERS, Asset, Category, Employee, Location, db
 from schemas import AssetForm
 from services.errors import Conflict, Invalid, NotFound, validate
 from services.lists import all_rows, item_dict

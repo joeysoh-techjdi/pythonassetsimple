@@ -134,6 +134,15 @@ def test_rename_item(client, holders):
     assert r.json == {"id": 1, "name": "Bea"}
 
 
+def test_form_options(client, holders):
+    post_asset(client)
+    r = client.get("/api/assets/options")
+    assert r.status_code == 200
+    assert r.json["employees"] == [{"id": 1, "name": "Ann"}]
+    assert r.json["locations"] == [{"id": 1, "name": "HQ"}]
+    assert r.json["brands"][0] == "Dell"  # the brand in use comes first
+
+
 def test_unknown_list_is_404(client):
     assert client.get("/api/lists/nope").status_code == 404
     assert client.get("/admin/nope").status_code == 404
