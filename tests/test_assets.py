@@ -52,6 +52,39 @@ def test_list_assets_pages_and_sorts(client):
     assert [a["brand"] for a in r.json["items"]] == ["a"]
 
 
+def test_bad_query_value_keeps_the_good_ones(client):
+    r = client.get("/api/assets?sort=brand&order=desc&page=abc")
+    assert (r.json["sort"], r.json["order"], r.json["page"]) == ("brand", "desc", 1)
+
+
+def test_list_shows_holder_and_category(client, holders):
+    post_asset(client, serial_number="SN1", holder="employee:1")
+    post_asset(client, serial_number="SN2", holder="location:1")
+    post_asset(client, serial_number="SN3")
+    rows = client.get("/api/assets").json["items"]
+    assert [(a["category"], a["holder_name"]) for a in rows] == [
+        ("Laptop", "Ann"), ("Laptop", "HQ"), ("Laptop", None)]
+
+
+def test_api_http_errors_are_json(client):
+    r = client.get("/api/nope")
+    assert r.status_code == 404
+    what, causes, contact = r.json["errors"]["_form"]
+    assert "(error 404)" in what
+    assert causes.startswith("Possible causes:")
+    assert "site administrator" in contact
+    r = client.patch("/api/assets/1")
+    assert r.status_code == 405
+    assert "(error 405)" in r.json["errors"]["_form"][0]
+    assert r.json["conflict"] is False
+
+
+def test_page_errors_stay_html(client):
+    r = client.get("/nope")
+    assert r.status_code == 404
+    assert r.mimetype == "text/html"
+
+
 def test_edit_asset(client):
     post_asset(client)
     r = client.put("/api/assets/1", json={

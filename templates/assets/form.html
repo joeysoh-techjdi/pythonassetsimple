@@ -16,7 +16,7 @@
       </p>
     {% endcall %}
 
-    <form @submit.prevent="save" x-show="!missing" novalidate>
+    <form @submit.prevent="save" x-show="!failed" novalidate>
       <div class="fields">
         <label for="serial_number">Serial number <span class="required" aria-hidden="true">*</span></label>
         <div class="control">
@@ -77,7 +77,7 @@
 
       <div class="form-actions">
         <a href="{{ url_for('web.list_assets') }}" class="btn">Cancel</a>
-        <button type="submit" class="btn btn-primary" :disabled="!ready">Save</button>
+        <button type="submit" class="btn btn-primary" :disabled="!ready || saving">Save</button>
       </div>
     </form>
   </section>

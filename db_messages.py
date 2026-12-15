@@ -1,8 +1,9 @@
-"""Errors the SQLite triggers raise (init_db.py) and app.py looks for.
+"""Errors the SQLite triggers raise (init_db.py) and services/assets.py looks for.
 
 Every RAISE(ABORT, ...) reaches Python as IntegrityError with the same SQLite
 code, SQLITE_CONSTRAINT_TRIGGER, so each trigger error gets its own code in
-its text: "T102: asset holder does not exist". app.py compares the whole text.
+its text: "T102: asset holder does not exist". services/assets.py compares the
+whole text.
 
 Changing one here changes only new databases: init_db.py keeps triggers that
 already exist. Delete assets.sqlite and run init_db.py again after a change.

@@ -8,6 +8,7 @@ export function adminList(slug, label) {
     items: [],
     name: "", // the Add form's field
     errors: {},
+    saving: false, // true while an Add is on its way, so a double click sends one
 
     init() {
       this.load();
@@ -24,7 +25,10 @@ export function adminList(slug, label) {
     },
 
     async add() {
+      if (this.saving) return;
+      this.saving = true;
       const result = await api("POST", `/api/lists/${slug}`, { name: this.name });
+      this.saving = false;
       this.$store.flash.clear();
       if (!result.ok) {
         this.errors = errorsOf(result);
@@ -53,24 +57,31 @@ export function renameForm(slug, itemId, label) {
     oldName: "",
     name: "",
     errors: {},
-    missing: false,
+    ready: false, // false until the item has loaded
+    failed: false, // the item does not exist, or it could not be loaded
+    saving: false, // true while a save is on its way
 
     async init() {
       const result = await api("GET", url);
       if (!result.ok) {
         this.errors = errorsOf(result);
-        this.missing = true;
+        this.failed = true;
         return;
       }
       this.oldName = this.name = result.data.name;
+      this.ready = true;
     },
 
     async save() {
+      if (this.saving) return;
+      this.saving = true;
       const result = await api("PUT", url, { name: this.name });
       if (!result.ok) {
+        this.saving = false;
         this.errors = errorsOf(result);
         return;
       }
+      // saving stays true: the button stays disabled while the list loads.
       this.$store.flash.next(`${label} '${this.oldName}' renamed to '${result.data.name}'.`);
       location.href = `/admin/${slug}`;
     },

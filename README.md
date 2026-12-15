@@ -37,17 +37,22 @@ else, set the `DATABASE` environment variable to a file path.
 
 ## How it is built
 
-Model, view and controller are kept apart. The web pages never touch the
-database: Jinja sends each page's HTML with no data in it, and
+It is a multi-page app whose pages draw their data in the browser. Flask
+decides which page each URL shows, and every link loads a new page. Jinja
+sends that page's HTML with no data in it, and
 [Alpine.js](https://alpinejs.dev) components on the page call the JSON API
-and show what it returns.
+and show what it returns. So it is neither a single-page app nor MVC:
+[mermaid.md](mermaid.md#3-layers-and-what-kind-of-app-this-is), section 3,
+explains why.
+
+The code is in four layers, and each one calls only the one below it:
 
 ```
-browser ──GET /admin/employees──▶ web/        sends the HTML shell (view)
+browser ──GET /admin/employees──▶ web/        sends the HTML shell (pages)
    │
-   └──fetch /api/lists/employees─▶ api/       reads the request (controller)
-                                     └─▶ services/   the rules (model)
-                                           └─▶ models.py   the tables
+   └──fetch /api/lists/employees─▶ api/       reads the request (API)
+                                     └─▶ services/   the rules (services)
+                                           └─▶ models.py   the tables (data)
 ```
 
 ## Pages
@@ -77,16 +82,17 @@ browser ──GET /admin/employees──▶ web/        sends the HTML shell (vi
 
 Errors come back as `{"errors": {"field": ["message"]}, "conflict": false}`
 with status 404, 422 (invalid) or 409 (clashes with the database or with
-someone else's change; `conflict` is true for the latter).
+someone else's change; `conflict` is true for the latter). Flask's own errors
+under `/api` (an unknown URL, a wrong method, a crash) use the same shape.
 
 ## Files
 
 ```
 app.py          creates the Flask app and registers the two blueprints
 models.py       SQLAlchemy engine, session and tables
-services/       the model's rules: assets.py, lists.py, errors.py (no Flask)
-api/            the JSON API at /api (controller)
-web/            the page routes: each sends an HTML shell (view)
+services/       the rules: assets.py, lists.py, errors.py (no Flask)
+api/            the JSON API at /api
+web/            the page routes: each sends an HTML shell
 templates/      Jinja templates for those shells, with Alpine.js attributes
 static/js/      app.js starts Alpine; assets.js and admin.js are the components,
                 api.js calls the API, flash.js keeps the messages
@@ -98,6 +104,8 @@ db_messages.py  the errors the SQLite triggers raise
 init_db.py      script: creates the tables, the triggers and the default categories
 seed.py         script: adds sample locations, employees and assets
 mermaid.md      diagrams of how the app works, and what every file does
+changes.md      every change, by commit: the code lines, why and how
+CLAUDE.md       instructions for Claude Code, such as keeping changes.md
 ```
 
 ## What is different from pythonasset

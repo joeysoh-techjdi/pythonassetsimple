@@ -9,11 +9,17 @@ from services import assets
 
 
 def parse_query(values):
-    """The table's sort and page from a query string. Bad values give the defaults."""
+    """The table's sort and page from a query string.
+
+    A bad value gives that field's default, and keeps the good ones: with
+    ?sort=brand&page=abc the table is still sorted by brand.
+    """
+    values = values.to_dict()
     try:
-        return ListQuery.model_validate(values.to_dict())
-    except ValidationError:
-        return ListQuery()
+        return ListQuery.model_validate(values)
+    except ValidationError as exc:
+        bad = {error["loc"][0] for error in exc.errors()}
+        return ListQuery.model_validate({k: v for k, v in values.items() if k not in bad})
 
 
 @bp.get("/assets")

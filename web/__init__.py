@@ -1,5 +1,5 @@
-"""The web pages: the view. Each route sends an HTML page with no data in it;
-the page's script (static/js/) then gets the data from the JSON API.
+"""The page routes. Each route sends an HTML page with no data in it; the
+page's script (static/js/) then gets the data from the JSON API.
 """
 
 from flask import Blueprint, abort, redirect, render_template, url_for

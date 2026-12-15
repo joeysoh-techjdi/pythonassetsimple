@@ -22,7 +22,8 @@ DEFAULT_CATEGORIES = ("Laptop", "Desktop", "Monitor", "Phone", "Printer")
 # or delete a row between the trigger's check and the write.
 #
 # RAISE(ABORT, ...) cancels the statement, and SQLAlchemy raises IntegrityError
-# with the message. app.py compares it with TriggerError (db_messages.py).
+# with the message. services/assets.py compares it with TriggerError
+# (db_messages.py).
 #
 # The two holder_valid triggers make two checks, in the order written:
 # 1. holder_type must be 'employee', 'location' or NULL. (NULL NOT IN (...) is

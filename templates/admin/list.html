@@ -16,7 +16,7 @@
             autocomplete="off" {{ f.invalid("name") }}>
           {{ f.field_errors("name") }}
         </div>
-        <button type="submit" class="btn btn-primary">Add</button>
+        <button type="submit" class="btn btn-primary" :disabled="saving">Add</button>
       </form>
     </div>
 

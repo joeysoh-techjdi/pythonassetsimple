@@ -87,37 +87,50 @@ export function assetForm(assetId) {
     options: { categories: [], locations: [], employees: [], brands: [] },
     errors: {}, // {field: [messages]} from the API
     conflict: false, // someone else saved the asset after we opened it
-    missing: false, // the asset does not exist
+    failed: false, // the form cannot be shown: the asset does not exist, or a load failed
+    saving: false, // true while a save is on its way, so a double click sends one
 
     async init() {
-      this.options = (await api("GET", "/api/assets/options")).data;
+      const result = await api("GET", "/api/assets/options");
+      if (!result.ok) return this.fail(result);
+      this.options = result.data;
       // Let Alpine add the <option>s first, so the selects can show the asset's values.
       await this.$nextTick();
-      if (assetId) await this.loadAsset();
+      if (assetId && !(await this.loadAsset())) return;
       this.ready = true;
     },
 
+    fail(result) {
+      this.errors = errorsOf(result);
+      this.failed = true;
+    },
+
+    /* Fills the form with the asset. False if it could not be loaded. */
     async loadAsset() {
       const result = await api("GET", `/api/assets/${assetId}`);
       if (!result.ok) {
-        this.errors = errorsOf(result);
-        this.missing = true;
-        return;
+        this.fail(result);
+        return false;
       }
       const asset = result.data;
       for (const name of Object.keys(this.values)) this.values[name] = String(asset[name] ?? "");
       this.version = asset.version;
+      return true;
     },
 
     async save() {
+      if (this.saving) return;
+      this.saving = true;
       const result = assetId
         ? await api("PUT", `/api/assets/${assetId}`, { ...this.values, version: this.version })
         : await api("POST", "/api/assets", this.values);
       if (result.ok) {
+        // saving stays true: the button stays disabled while the table loads.
         this.$store.flash.next(`Asset ${result.data.serial_number} ${assetId ? "saved" : "added"}.`);
         location.href = "/";
         return;
       }
+      this.saving = false;
       this.errors = errorsOf(result);
       this.conflict = Boolean(result.data?.conflict);
     },
