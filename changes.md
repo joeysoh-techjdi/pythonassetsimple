@@ -12,6 +12,7 @@ Each link goes to the changes made after that commit, oldest first.
 - [fd4054e updated mermaid for the API and Alpine architecture, added a section on every file](#fd4054e)
 - [b9e0c37 handle server-down and failed loads in the UI, JSON errors under /api, fewer queries for the asset table](#b9e0c37)
 - [2b91456 added mcp server for claude desktop that calls the json api, fixed asset form options import, changes.md contents links, moved changes.md rules to global claude.md](#2b91456)
+- [6ca9098 MCP tests call the tools through an MCP client like an agent, update_asset requires holder](#6ca9098)
 
 <a id="fd4054e"></a>
 
@@ -695,4 +696,31 @@ stdin and stdout. The child's stderr log goes to a temporary file through
 -    asset = mcp_server.get_asset(created["id"])
 -    updated = mcp_server.update_asset(asset["id"], asset["version"], "SN1", 1, "Lenovo",
 -                                      holder=asset["holder"])
+```
+
+<a id="6ca9098"></a>
+
+## 6ca9098 MCP tests call the tools through an MCP client like an agent, update_asset requires holder
+
+### update_asset requires the description too (your own edit)
+
+**Files:** `mcp_server.py`
+
+**Why:** `update_asset` replaces every field of an asset. With a `""`
+default, an agent that left out `description` would wipe the description
+without meaning to. This finishes the change from the previous commit's entry
+"update_asset requires the holder": now every field the update replaces must
+be sent.
+
+**How:** MCPServer builds the tool's input schema from the type hints. With no
+default, `description` goes into the schema's `required` list, so the client
+(and Claude) sees that it must send it. To keep it, the agent copies the
+description it read with `get_asset`, as the docstring says. The tests already
+pass `description` on every `update_asset` call, so they did not change.
+
+```diff
+ def update_asset(
+     holder: str | None,
+-    description: str = "",
++    description: str,
 ```

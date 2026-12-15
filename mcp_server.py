@@ -143,7 +143,7 @@ def update_asset(
     category_id: int,
     brand: str,
     holder: str | None,
-    description: str = "",
+    description: str,
 ) -> dict:
     """Replaces every field of an asset. Read it with get_asset first, copy the
     fields you are not changing, and pass the version you read: an empty
