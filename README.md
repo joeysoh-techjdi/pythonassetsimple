@@ -97,7 +97,7 @@ brands.py       brand suggestions, most used first
 db_messages.py  the errors the SQLite triggers raise
 init_db.py      script: creates the tables, the triggers and the default categories
 seed.py         script: adds sample locations, employees and assets
-mermaid.md      diagrams of how the app works (from before the API split)
+mermaid.md      diagrams of how the app works, and what every file does
 ```
 
 ## What is different from pythonasset

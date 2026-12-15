@@ -1,29 +1,34 @@
 # Asset Management (simple): diagrams
 
 Mermaid diagrams of this app as it is built today. They show how Flask,
-SQLAlchemy and Pydantic work together in it, from the files down to single
-requests. GitHub and GitLab show the diagrams directly. VS Code needs a
-Mermaid preview extension, such as "Markdown Preview Mermaid Support".
+SQLAlchemy, Pydantic and Alpine.js work together in it, from the files down
+to single requests. GitHub and GitLab show the diagrams directly. VS Code
+needs a Mermaid preview extension, such as "Markdown Preview Mermaid Support".
 
 1. [Where each library is used](#1-where-each-library-is-used)
 2. [System overview](#2-system-overview)
-3. [Files and imports](#3-files-and-imports)
-4. [Setup and run order](#4-setup-and-run-order)
-5. [Data model](#5-data-model)
-6. [SQLAlchemy models](#6-sqlalchemy-models)
-7. [Pydantic models](#7-pydantic-models)
-8. [Routes](#8-routes)
-9. [Templates](#9-templates)
-10. [One request, start to finish](#10-one-request-start-to-finish)
-11. [From a posted form to error messages](#11-from-a-posted-form-to-error-messages)
-12. [Saving an asset](#12-saving-an-asset)
-13. [Adding an asset: Post/Redirect/Get](#13-adding-an-asset-postredirectget)
-14. [Two people edit one asset: optimistic locking](#14-two-people-edit-one-asset-optimistic-locking)
-15. [Life of an object in the session](#15-life-of-an-object-in-the-session)
-16. [Sorting and paging the asset table](#16-sorting-and-paging-the-asset-table)
-17. [Admin pages](#17-admin-pages)
-18. [Brand autocomplete](#18-brand-autocomplete)
-19. [Sample data: seed.py](#19-sample-data-seedpy)
+3. [Model, view and controller](#3-model-view-and-controller)
+4. [Every file and what it does](#4-every-file-and-what-it-does)
+5. [Files and imports](#5-files-and-imports)
+6. [Setup and run order](#6-setup-and-run-order)
+7. [Data model](#7-data-model)
+8. [SQLAlchemy models](#8-sqlalchemy-models)
+9. [Pydantic models](#9-pydantic-models)
+10. [Service errors](#10-service-errors)
+11. [Routes: pages and API](#11-routes-pages-and-api)
+12. [Templates and scripts](#12-templates-and-scripts)
+13. [How an Alpine component works](#13-how-an-alpine-component-works)
+14. [Opening a page, start to finish](#14-opening-a-page-start-to-finish)
+15. [From the form to error messages](#15-from-the-form-to-error-messages)
+16. [Saving an asset](#16-saving-an-asset)
+17. [Adding an asset, then the table](#17-adding-an-asset-then-the-table)
+18. [Messages at the top of the page](#18-messages-at-the-top-of-the-page)
+19. [Two people edit one asset: optimistic locking](#19-two-people-edit-one-asset-optimistic-locking)
+20. [Life of an object in the session](#20-life-of-an-object-in-the-session)
+21. [Sorting and paging the asset table](#21-sorting-and-paging-the-asset-table)
+22. [Admin pages](#22-admin-pages)
+23. [Brand autocomplete](#23-brand-autocomplete)
+24. [Sample data: seed.py](#24-sample-data-seedpy)
 
 ## 1. Where each library is used
 
@@ -33,15 +38,15 @@ want to study.
 ```mermaid
 mindmap
   root((pythonassetsimple))
-    Flask in app.py
-      routes with app.get and app.route
-      request.args and request.form
-      render_template
-      redirect and url_for
-      flash messages
-      abort for a 404
-      teardown_appcontext
-    SQLAlchemy in models.py
+    Flask
+      app.py creates the app and registers two blueprints
+      api blueprint returns JSON
+        errorhandler for ServiceError
+        request.get_json and request.args
+      web blueprint returns HTML pages
+        render_template, redirect, url_for, abort
+      teardown_appcontext removes the session
+    SQLAlchemy in models.py and services
       engine and scoped_session
       DeclarativeBase and Column
       ForeignKey and relationship
@@ -59,28 +64,35 @@ mindmap
       Literal and Field
       model_validate
       ValidationError.errors
-      model_copy and model_dump
     Jinja in templates
       extends and block
-      import of macros, include
-      filters: tojson, join, lower
-    JavaScript in static
+      macros that write Alpine attributes
+      filters: tojson, lower
+    Alpine.js in static/js
+      x-data components
+      x-for, x-text, x-show, x-model
+      bound attributes and event handlers
+      a store for the messages
+    Plain JavaScript
+      fetch in api.js
+      sessionStorage in flash.js
       autocomplete.js
-      datalist suggestions
 ```
 
 ## 2. System overview
 
-One Flask process serves the HTML pages and the static files, and keeps
-everything in one SQLite file. The pages are plain HTML forms: there is no
-JSON API, and the only JavaScript is the brand autocomplete. Two terminal
-commands work on the database without the web server.
+One Flask process serves three things: the HTML pages, the static files, and
+a JSON API under `/api`. The pages arrive with no data in them. Alpine.js
+components on each page call the API with `fetch` and draw what it returns.
+Everything is kept in one SQLite file. Two terminal commands work on the
+database without the web server.
 
 ```mermaid
 flowchart LR
     subgraph Browser
         PAGES["HTML pages<br/>asset table, asset form, admin lists"]
-        JS["autocomplete.js<br/>brand completion"]
+        ALPINE["Alpine.js components<br/>static/js/"]
+        AUTO["autocomplete.js<br/>brand completion"]
     end
     subgraph Terminal
         INIT["python init_db.py"]
@@ -88,7 +100,9 @@ flowchart LR
         RUN["flask run --debug"]
     end
     subgraph App["Flask app: app.py"]
-        ROUTES["View functions<br/>one per URL"]
+        WEB["web/<br/>page routes"]
+        API["api/<br/>JSON routes"]
+        SERV["services/<br/>the rules"]
         PYD["Pydantic models<br/>schemas.py"]
         JINJA["Jinja templates<br/>templates/"]
         STATIC["Static files<br/>static/"]
@@ -96,73 +110,237 @@ flowchart LR
     end
     DB[("SQLite file<br/>assets.sqlite")]
 
-    PAGES -- "GET and POST, HTML forms" --> ROUTES
+    PAGES -- "GET a page" --> WEB
+    WEB -- "render the empty page" --> JINJA
+    JINJA -- "HTML" --> PAGES
     PAGES -- "GET /static/..." --> STATIC
-    STATIC --> JS
-    ROUTES -- "check the input" --> PYD
-    ROUTES -- "read and write rows" --> ORM
-    ROUTES -- "render HTML" --> JINJA
-    JINJA -- "HTML response" --> PAGES
+    STATIC --> ALPINE
+    STATIC --> AUTO
+    ALPINE -- "fetch: GET, POST, PUT, DELETE<br/>JSON" --> API
+    API -- "calls" --> SERV
+    SERV -- "check the input" --> PYD
+    SERV -- "read and write rows" --> ORM
     ORM --> DB
     INIT -- "tables and default categories" --> DB
     SEED -- "sample rows" --> ORM
     RUN -- "starts" --> App
 ```
 
-## 3. Files and imports
+## 3. Model, view and controller
+
+The code is split into three layers. Each layer talks only to the one below
+it.
+
+- **Model**: `models.py` holds the tables, and `services/` holds the rules
+  for changing them: checks, version numbers, and what each database error
+  means. Services take plain values and return plain dicts. They do not
+  import Flask, so you could call them from a script or a test without a web
+  server.
+- **Controller**: `api/` reads the HTTP request, calls one service function,
+  and sends back its result as JSON. It never touches the database itself.
+- **View**: `web/` sends each page's HTML, built by Jinja from `templates/`.
+  The Alpine.js components in `static/js/` then call the API and fill the
+  page in. The view never touches the database or the services. It imports
+  only the `LISTS` settings from `services/lists.py`, for the admin tabs and
+  labels.
+
+```mermaid
+flowchart TB
+    subgraph View["View: what the user sees"]
+        WEB["web/__init__.py<br/>page routes"]
+        TPL["templates/<br/>Jinja, with Alpine attributes"]
+        JS["static/js/<br/>Alpine components"]
+    end
+    subgraph Controller["Controller: HTTP in, JSON out"]
+        API["api/<br/>assets.py, lists.py"]
+    end
+    subgraph Model["Model: data and rules"]
+        SERV["services/<br/>assets.py, lists.py, errors.py"]
+        SCH["schemas.py<br/>Pydantic"]
+        MOD["models.py<br/>SQLAlchemy"]
+    end
+    DB[("assets.sqlite")]
+
+    WEB -- "render_template()" --> TPL
+    TPL -- "script tags" --> JS
+    JS -- "fetch, JSON" --> API
+    API -- "calls a function" --> SERV
+    SERV --> SCH
+    SERV --> MOD
+    MOD --> DB
+    WEB -. "LISTS only: tabs and labels" .-> SERV
+```
+
+## 4. Every file and what it does
+
+Every code file in the project, by folder. The layer column refers to
+section 3.
+
+### Python: the Flask app
+
+| File | Layer | What it does | Main names |
+| --- | --- | --- | --- |
+| `app.py` | | Creates the Flask app, registers the `api` and `web` blueprints, and throws away each request's database session when the request ends. `flask run` finds the `app` object here. | `create_app()`, `app` |
+| `models.py` | Model | The database: the SQLite engine, the per-request session `db`, and the four tables as classes. Turns on foreign keys for each connection. Gives `Asset` its version counter for optimistic locking. | `engine`, `db`, `Base`, `Category`, `Employee`, `Location`, `Asset`, `HOLDERS` |
+| `schemas.py` | Model | Pydantic models for the data the API receives. They check each field and convert it, such as `"3"` to `3`. | `AssetForm`, `CategoryForm`, `NameForm`, `ListQuery` |
+| `db_messages.py` | Model | The error text of each SQLite trigger, with a code such as T102. `init_db.py` builds the triggers from it, and `services/assets.py` uses it to recognise a trigger's error. | `TriggerError` |
+| `brands.py` | Model | The list of known brands, and the order the asset form suggests them in: most used first, then A to Z. | `BRANDS`, `ranked_brands()` |
+| `services/__init__.py` | Model | Marks `services/` as a package, and says what belongs in it. | |
+| `services/errors.py` | Model | The errors a service raises when it cannot do what was asked, each with its HTTP status. Turns Pydantic's errors into `{field: [messages]}`. | `ServiceError`, `NotFound`, `Invalid`, `Conflict`, `validate()`, `form_errors()` |
+| `services/assets.py` | Model | Everything about assets: one page of the table, the form's choices, add, edit and delete. Checks that the category and holder exist and that the version matches, and turns database errors into clear messages. | `list_assets()`, `form_options()`, `get_asset()`, `create_asset()`, `update_asset()`, `delete_asset()`, `asset_dict()` |
+| `services/lists.py` | Model | The admin lists (categories, employees, locations): list, add, rename and delete. `LISTS` holds what differs between the three. Refuses to delete an item that an asset still uses. | `LISTS`, `ListSpec`, `list_items()`, `get_item()`, `add_item()`, `rename_item()`, `delete_item()`, `assets_using()`, `all_rows()` |
+| `api/__init__.py` | Controller | Creates the `api` blueprint under `/api`. Turns every `ServiceError` into a JSON error response. Reads a request's JSON body. | `bp`, `service_error()`, `json_body()` |
+| `api/assets.py` | Controller | The `/api/assets` routes. Each one reads the request and calls one function in `services/assets.py`. | `list_assets()`, `asset_options()`, `create_asset()`, `get_asset()`, `update_asset()`, `delete_asset()`, `parse_query()` |
+| `api/lists.py` | Controller | The `/api/lists/<list_name>` routes. Each one calls one function in `services/lists.py`. | `list_items()`, `add_item()`, `get_item()`, `rename_item()`, `delete_item()` |
+| `web/__init__.py` | View | The page routes. Each one sends a page's HTML with no data in it. Sends a 404 for an admin list that does not exist. | `bp`, `list_assets()`, `new_asset()`, `edit_asset()`, `admin_home()`, `admin_list()`, `admin_rename()` |
+
+### Python: scripts and tests
+
+| File | What it does | Main names |
+| --- | --- | --- |
+| `init_db.py` | Script, run once: creates the tables and the four triggers, and gives a new database the five default categories. Safe to run again. | `init_db()`, `TRIGGERS`, `DEFAULT_CATEGORIES` |
+| `seed.py` | Script, optional: adds sample locations and employees, then random assets. | `add_sample_data()`, `add_missing()`, `LOCATIONS`, `EMPLOYEES`, `CATALOG` |
+| `tests/conftest.py` | Points the app at a temporary database before anything imports `models.py`, and gives each test a fresh database and a test client. | fixtures `fresh_db`, `client`, `holders` |
+| `tests/test_assets.py` | Tests the JSON API: add, edit, delete, sort and page, and each error status. Also checks that every page loads. | `post_asset()` and the `test_...` functions |
+| `tests/test_triggers.py` | Tests the SQLite triggers with plain SQL, without Flask. | `raises()`, `insert_asset()`, `set_holder()` and the `test_...` functions |
+
+### Templates (the view)
+
+| File | What it does |
+| --- | --- |
+| `templates/base.html` | The layout every page extends: the header and navigation, the messages from the flash store, and the script tag for `app.js`. |
+| `templates/_form.html` | Jinja macros that write Alpine attributes for a field's errors: `invalid()` marks the field invalid, `field_errors()` shows its messages, and `form_errors()` shows errors about the whole form. |
+| `templates/assets/list.html` | The asset table, its sort links and its paging buttons. Uses the `assetTable` component. |
+| `templates/assets/form.html` | The add and edit asset form. Uses the `assetForm` component, and loads `autocomplete.js` for the Brand field. |
+| `templates/admin/list.html` | An admin list's table and its Add form. Uses the `adminList` component. |
+| `templates/admin/form.html` | The rename form for a category, employee or location. Uses the `renameForm` component. |
+| `templates/admin/_tabs.html` | The Categories, Employees and Locations tabs, built from `LISTS`. |
+
+### JavaScript and CSS (the view)
+
+| File | What it does | Main names |
+| --- | --- | --- |
+| `static/js/app.js` | The one script every page loads. Imports Alpine, registers the components and the flash store, then starts Alpine. | |
+| `static/js/api.js` | Calls the JSON API with `fetch`, and reads the errors from a failed call. | `api()`, `errorsOf()`, `errorText()` |
+| `static/js/flash.js` | The messages at the top of the page, as an Alpine store. Keeps a message in `sessionStorage` for the next page. | `flashStore`: `show()`, `next()`, `clear()` |
+| `static/js/assets.js` | The Alpine components for the asset pages. | `assetTable()`, `assetForm()` |
+| `static/js/admin.js` | The Alpine components for the admin pages. | `adminList()`, `renameForm()` |
+| `static/autocomplete.js` | Completes the Brand field as you type, from its `<datalist>`. Works without Alpine. | `bestMatch()`, `enhance()` |
+| `static/vendor/alpine-3.17.6.esm.js` | Alpine.js itself, downloaded so the app works offline. Not edited by hand. | `Alpine` |
+| `static/styles.css` | All the styles: layout, table, forms, buttons, messages, light and dark colours. Also hides `x-cloak` parts until Alpine has set them up. | |
+
+### Project files
+
+| File | What it does |
+| --- | --- |
+| `pyproject.toml` | The project's name, its Python version, its packages (Flask, Pydantic, SQLAlchemy, and pytest for development), and pytest's settings. |
+| `uv.lock` | The exact package versions `uv sync` installs. Written by uv, not by hand. |
+| `.gitignore` | Files git leaves out: the SQLite database, Python caches and the `.venv` folder. |
+
+## 5. Files and imports
 
 Each arrow points from a file to a file it imports. `models.py` imports
 nothing from this project, so every other file can use it. `schemas.py` does
 not import `models.py`: the Pydantic models and the SQLAlchemy models are
-separate, and `app.py` copies values from one to the other.
+separate, and `services/assets.py` copies values from one to the other.
 
 `db_messages.py` holds `TriggerError`: the text each trigger raises. The
-triggers in `init_db.py` are built from it, and `app.py` compares an
-`IntegrityError` with it, so the two cannot drift apart.
+triggers in `init_db.py` are built from it, and `services/assets.py` compares
+an `IntegrityError` with it, so the two cannot drift apart.
 
 `init_db.py` and `seed.py` are scripts that you run yourself, outside the web
-server. They use `models.py` directly, and `app.py` does not import them.
-The tests in `tests/` (run with `pytest`) import `app.py` and `init_db.py`,
-and build a new database in a temporary file for each run.
+server. They use `models.py` directly, and the app does not import them. The
+tests in `tests/` (run with `pytest`) import `app.py` and `init_db.py`, and
+build a new database in a temporary file for each run.
 
 ```mermaid
 flowchart TB
-    subgraph Web["Web server: flask run"]
-        APP["app.py<br/>every page"]
-        SCHEMAS["schemas.py<br/>Pydantic models"]
-        TPL["templates/*.html"]
-        STATICF["static/styles.css<br/>static/autocomplete.js"]
+    APP["app.py<br/>create_app()"]
+    subgraph Controller["api/"]
+        APII["api/__init__.py<br/>bp, json_body()"]
+        APIA["api/assets.py"]
+        APIL["api/lists.py"]
     end
-    subgraph Scripts["Scripts: python ..."]
-        INITPY["init_db.py<br/>init_db()"]
-        SEEDPY["seed.py<br/>add_sample_data()"]
+    WEB["web/__init__.py<br/>page routes"]
+    subgraph Services["services/"]
+        SERR["services/errors.py<br/>ServiceError, validate()"]
+        SA["services/assets.py"]
+        SL["services/lists.py<br/>LISTS"]
     end
+    SCHEMAS["schemas.py<br/>Pydantic models"]
     MODELS["models.py<br/>engine, session, tables"]
     BRANDS["brands.py<br/>BRANDS, ranked_brands()"]
     DBMSG["db_messages.py<br/>TriggerError"]
+    subgraph Scripts["Scripts: python ..."]
+        INITPY["init_db.py"]
+        SEEDPY["seed.py"]
+    end
     subgraph Tests["Tests: pytest"]
-        CONF["tests/conftest.py<br/>a temporary database"]
+        CONF["tests/conftest.py"]
         TESTS["tests/test_assets.py<br/>tests/test_triggers.py"]
     end
 
+    APP --> APII
+    APP --> WEB
     APP --> MODELS
-    APP --> SCHEMAS
-    APP --> BRANDS
+    APII --> SERR
+    APII -. "imports its route modules" .-> APIA
+    APII -.-> APIL
+    APIA --> APII
+    APIA --> SCHEMAS
+    APIA --> SA
+    APIL --> APII
+    APIL --> SL
+    WEB --> SL
+    SA --> SERR
+    SA --> SL
+    SA --> SCHEMAS
+    SA --> MODELS
+    SA --> BRANDS
+    SA --> DBMSG
+    SL --> SERR
+    SL --> SCHEMAS
+    SL --> MODELS
+    INITPY --> MODELS
+    INITPY --> DBMSG
     SEEDPY --> MODELS
     SEEDPY --> BRANDS
-    INITPY --> MODELS
-    APP --> DBMSG
-    INITPY --> DBMSG
     CONF --> APP
     CONF --> INITPY
     CONF --> MODELS
     TESTS --> MODELS
     TESTS --> DBMSG
-    APP -. "render_template()" .-> TPL
-    TPL -. "url_for('static', ...)" .-> STATICF
 ```
 
-## 4. Setup and run order
+In the browser, the files load each other through tags and `import`. Every
+page loads `app.js`, which imports the rest. The components are registered on
+every page, but Alpine only sets up the ones a page names in `x-data`.
+
+```mermaid
+flowchart TB
+    BASE["templates/base.html"]
+    AFORM["templates/assets/form.html"]
+    CSS["static/styles.css"]
+    APPJS["static/js/app.js"]
+    ALP["static/vendor/alpine-3.17.6.esm.js"]
+    ASSETS["static/js/assets.js<br/>assetTable, assetForm"]
+    ADMIN["static/js/admin.js<br/>adminList, renameForm"]
+    FLASH["static/js/flash.js<br/>flashStore"]
+    APIJS["static/js/api.js<br/>api(), errorsOf()"]
+    AUTO["static/autocomplete.js"]
+
+    BASE -- "link tag" --> CSS
+    BASE -- "script type=module" --> APPJS
+    AFORM -- "script defer, before app.js" --> AUTO
+    APPJS -- import --> ALP
+    APPJS -- import --> ASSETS
+    APPJS -- import --> ADMIN
+    APPJS -- import --> FLASH
+    ASSETS -- import --> APIJS
+    ADMIN -- import --> APIJS
+```
+
+## 6. Setup and run order
 
 Run `init_db.py` once, before anything else. It is safe to run again: it only
 adds tables and triggers that are missing and keeps your data. `seed.py` is
@@ -177,19 +355,19 @@ flowchart LR
     CREATE --> SEED["python seed.py, optional<br/>10 locations, 20 employees, 100 assets"]
     KEEP --> SEED
     SEED --> RUN["flask run --debug<br/>http://127.0.0.1:5000"]
-    SYNC -. "init_db.py skipped" .-> ERR["flask run starts, but the first page fails:<br/>no such table: assets"]
+    SYNC -. "init_db.py skipped" .-> ERR["flask run starts and pages load,<br/>but every API call fails: no such table: assets"]
 ```
 
-## 5. Data model
+## 7. Data model
 
 Every asset has exactly one category. It is held by at most one location
 (where it is) or one employee (who has it on loan), or by nobody. The holder
 is stored as two columns: `holder_type` says which table `holder_id` points
 to, and both are NULL when there is no holder. When `holder_type` is set,
 `holder_id` must be the id of an existing row in that table: an employee id
-when it is `employee`, a location id when it is `location`. A foreign key can point to
-only one table, so the holder has none (dotted lines below).
-Four SQLite triggers from `init_db.py` do its job instead:
+when it is `employee`, a location id when it is `location`. A foreign key can
+point to only one table, so the holder has none (dotted lines below). Four
+SQLite triggers from `init_db.py` do its job instead:
 
 | Trigger | Fires on | Refuses, with the `TriggerError` it raises |
 | --- | --- | --- |
@@ -203,9 +381,9 @@ Every trigger error reaches Python with the same SQLite code,
 `db_messages.py`) tells them apart. A trigger that already exists is kept by
 `init_db.py`, so a changed message reaches only a new database.
 
-The app also checks first, in `save_asset()` and `assets_using()`, to show a
-clear message. The foreign key and the triggers catch what changes between
-the app's check and its commit.
+The services also check first, in `_save()` in `services/assets.py` and
+`assets_using()` in `services/lists.py`, to give a clear message. The foreign
+key and the triggers catch what changes between the check and the commit.
 
 Names marked NOCASE ignore case: "laptop" and "Laptop" count as the same name,
 and sort together.
@@ -239,7 +417,7 @@ erDiagram
     }
 ```
 
-## 6. SQLAlchemy models
+## 8. SQLAlchemy models
 
 Each table is a Python class that inherits from `Base`. `__tablename__` gives
 the table's name in the database; `ForeignKey("categories.id")` and the
@@ -251,7 +429,8 @@ column in the database. `relationship(Category)` lets you write
 dotted arrows instead of a foreign key.
 
 `db` is a `scoped_session`: each request gets its own session the first time
-it uses `db`, and `app.py` calls `db.remove()` when the request ends.
+it uses `db`, and `app.py` calls `db.remove()` when the request ends. Only the
+services use `db`; the API and the pages never do.
 
 ```mermaid
 classDiagram
@@ -310,16 +489,20 @@ classDiagram
     db ..> Base : loads and saves
 ```
 
-## 7. Pydantic models
+## 9. Pydantic models
 
-A Pydantic model describes the data a page receives. `model_validate()` turns
-the form's strings into typed values ("3" becomes 3, spaces are stripped), or
+A Pydantic model describes the data the API receives. `model_validate()`
+turns the values into typed values ("3" becomes 3, spaces are stripped), or
 raises `ValidationError`. Pydantic only checks input; SQLAlchemy stores it.
+The services call Pydantic through `validate()` in `services/errors.py`, which
+turns a `ValidationError` into an `Invalid` error (section 10).
 
-- `AssetForm`: the add and edit asset form, used by `save_asset()`.
-- `CategoryForm` and `NameForm`: the admin pages' one-field forms.
-- `ListQuery`: the asset table's sort and page, from the URL. Bad values give
-  the defaults.
+- `AssetForm`: the body of `POST /api/assets` and `PUT /api/assets/<id>`,
+  checked by `_save()` in `services/assets.py`.
+- `CategoryForm` and `NameForm`: the `{"name": ...}` body of the admin lists'
+  add and rename calls.
+- `ListQuery`: the asset table's sort and page, from the query string of
+  `GET /api/assets`. Bad values give the defaults.
 
 The `Annotated` types put the rules for a field in one place, so several
 fields can share them.
@@ -331,7 +514,6 @@ classDiagram
         <<pydantic>>
         +model_validate(data)$
         +model_dump()
-        +model_copy(update)
     }
     class AssetForm {
         +serial_number: Name100
@@ -384,47 +566,128 @@ classDiagram
     NameForm ..> Name100
 ```
 
-## 8. Routes
+## 10. Service errors
 
-Every URL, the view function in `app.py` that handles it, and what it sends
-back. A form posts back to its own URL. When the save works, the view
-redirects (section 13). When it fails, the view shows the same template again
-with the error messages.
+When a service cannot do what was asked, it raises a `ServiceError`. The
+subclass says why, and so which HTTP status the API sends. `errors` holds the
+messages by field, the same shape for every error; a message about the whole
+form goes under `_form`. `conflict` is true only when someone else changed
+the row first, so the page can offer to load the latest version.
+
+The services do not know about HTTP responses. One error handler in
+`api/__init__.py` turns any `ServiceError` into JSON, so the API's routes
+need no `try` blocks.
+
+```mermaid
+classDiagram
+    direction LR
+    class Exception
+    class ServiceError {
+        +status = 400
+        +errors: dict of field to list of messages
+        +conflict: bool
+    }
+    class NotFound {
+        +status = 404
+    }
+    class Invalid {
+        +status = 422
+    }
+    class Conflict {
+        +status = 409
+    }
+    Exception <|-- ServiceError
+    ServiceError <|-- NotFound
+    ServiceError <|-- Invalid
+    ServiceError <|-- Conflict
+```
+
+| Raised as | Status | When | Example `errors` |
+| --- | --- | --- | --- |
+| `NotFound` | 404 | the asset or item does not exist, or the list name is unknown | `{"_form": ["Asset 9 not found"]}` |
+| `Invalid` | 422 | a field fails Pydantic's checks, or the category or holder does not exist | `{"brand": ["This field is required."]}` |
+| `Conflict` | 409 | the database refuses the change: a duplicate name, an item still in use | `{"serial_number": ["Serial number 'SN1' is already in use"]}` |
+| `Conflict(..., conflict=True)` | 409 | someone else saved the asset first | `{"_form": ["Someone else changed this asset after you opened it."]}` |
+
+```mermaid
+flowchart LR
+    ROUTE["an API route<br/>calls a service"] --> SERVICE["services/...<br/>raise Invalid(errors)"]
+    SERVICE -- "the error passes up<br/>through the route" --> HANDLER["@bp.errorhandler(ServiceError)<br/>service_error(exc) in api/__init__.py"]
+    HANDLER --> JSON["exc.status, with the JSON<br/>{errors: exc.errors, conflict: exc.conflict}"]
+```
+
+## 11. Routes: pages and API
+
+There are two kinds of route. A page route sends HTML with no data in it. An
+API route sends JSON. The pages call the API routes from JavaScript; you can
+also call them yourself, for example with `curl`.
+
+The page routes, in `web/__init__.py`:
 
 ```mermaid
 flowchart LR
     subgraph Assets
         R1["GET /"] --> F1["list_assets()"] --> T1["assets/list.html"]
-        R2["GET, POST /assets/new"] --> F2["new_asset()"] --> T2["assets/form.html"]
-        R3["GET, POST /assets/#lt;int:asset_id#gt;/edit"] --> F3["edit_asset()"] --> T2
-        R4["POST /assets/#lt;int:asset_id#gt;/delete"] --> F4["delete_asset()"] --> X1["redirect to /<br/>same sort and page"]
+        R2["GET /assets/new"] --> F2["new_asset()"] --> T2["assets/form.html"]
+        R3["GET /assets/#lt;int:asset_id#gt;/edit"] --> F3["edit_asset()"] --> T2
     end
     subgraph Admin
         R5["GET /admin/"] --> F5["admin_home()"] --> X2["redirect to /admin/categories"]
-        R6["GET, POST /admin/#lt;list_name#gt;"] --> F6["admin_list()"] --> T3["admin/list.html"]
-        R7["GET, POST /admin/#lt;list_name#gt;/#lt;int:item_id#gt;/edit"] --> F7["admin_rename()"] --> T4["admin/form.html"]
-        R8["POST /admin/#lt;list_name#gt;/#lt;int:item_id#gt;/delete"] --> F8["admin_delete()"] --> X3["redirect to /admin/#lt;list_name#gt;"]
+        R6["GET /admin/#lt;list_name#gt;"] --> F6["admin_list()"] --> T3["admin/list.html<br/>or 404 if not in LISTS"]
+        R7["GET /admin/#lt;list_name#gt;/#lt;int:item_id#gt;/edit"] --> F7["admin_rename()"] --> T4["admin/form.html"]
     end
 ```
 
-## 9. Templates
+The API routes, in `api/assets.py` and `api/lists.py`. Each one calls the
+service function of the same name.
 
-Every page extends `base.html`, which draws the header and the flash
-messages, and leaves blocks for each page to fill in. `_form.html` holds
-macros that show a field's error message. Only the asset form loads
-`autocomplete.js`, through the `head` block.
+```mermaid
+flowchart LR
+    subgraph AssetsAPI["/api/assets"]
+        A1["GET /api/assets<br/>?sort, order, page, page_size"] --> S1["list_assets()"] --> J1["200: one page<br/>items, total, page, pages"]
+        A2["GET /api/assets/options"] --> S2["form_options()"] --> J2["200: categories, locations,<br/>employees, brands"]
+        A3["POST /api/assets"] --> S3["create_asset()"] --> J3["201: the asset<br/>or 409, 422"]
+        A4["GET /api/assets/#lt;id#gt;"] --> S4["get_asset()"] --> J4["200: the asset<br/>or 404"]
+        A5["PUT /api/assets/#lt;id#gt;<br/>body has version"] --> S5["update_asset()"] --> J5["200: the asset<br/>or 404, 409, 422"]
+        A6["DELETE /api/assets/#lt;id#gt;?version=N"] --> S6["delete_asset()"] --> J6["200: the deleted asset<br/>or 404, 409"]
+    end
+    subgraph ListsAPI["/api/lists/#lt;list_name#gt;"]
+        L1["GET"] --> T1["list_items()"] --> K1["200: list settings and items"]
+        L2["POST, body name"] --> T2["add_item()"] --> K2["201: the item<br/>or 409, 422"]
+        L3["GET /#lt;id#gt;"] --> T3["get_item()"] --> K3["200: the item<br/>or 404"]
+        L4["PUT /#lt;id#gt;, body name"] --> T4["rename_item()"] --> K4["200: the item<br/>or 404, 409, 422"]
+        L5["DELETE /#lt;id#gt;"] --> T5["delete_item()"] --> K5["200: the deleted item<br/>or 404, 409"]
+    end
+```
+
+An asset in JSON, as `asset_dict()` in `services/assets.py` makes it:
+
+```json
+{
+  "id": 7, "serial_number": "LAP-042817", "category_id": 1, "category": "Laptop",
+  "brand": "Dell", "description": "", "holder": "employee:3",
+  "holder_type": "employee", "holder_name": "Daniel Tan", "version": 2
+}
+```
+
+## 12. Templates and scripts
+
+Every page extends `base.html`, which draws the header, shows the messages
+and loads `app.js`. Each page names its Alpine component in an `x-data`
+attribute. `_form.html` holds macros that write the Alpine attributes for a
+field's errors. Only the asset form loads `autocomplete.js`, through the
+`head` block.
 
 ```mermaid
 flowchart TB
-    BASE["base.html<br/>header, nav, flash messages<br/>blocks: title, head, tabs, content"]
-    FORMH["_form.html<br/>macros: invalid(), field_errors()"]
+    BASE["base.html<br/>header, nav, messages, app.js<br/>blocks: title, head, tabs, content"]
+    FORMH["_form.html<br/>macros: invalid(), field_errors(), form_errors()"]
     TABS["admin/_tabs.html<br/>Categories, Employees, Locations"]
-    LIST["assets/list.html<br/>table, sort links, pages"]
-    AFORM["assets/form.html<br/>add and edit form"]
-    ALIST["admin/list.html<br/>table and Add form"]
-    ARENAME["admin/form.html<br/>rename form"]
+    LIST["assets/list.html<br/>x-data=assetTable"]
+    AFORM["assets/form.html<br/>x-data=assetForm(asset_id)"]
+    ALIST["admin/list.html<br/>x-data=adminList(slug, label)"]
+    ARENAME["admin/form.html<br/>x-data=renameForm(slug, id, label)"]
     JS["static/autocomplete.js"]
-    CSS["static/styles.css"]
 
     LIST -- extends --> BASE
     AFORM -- extends --> BASE
@@ -435,182 +698,274 @@ flowchart TB
     ARENAME -- import --> FORMH
     ALIST -- include --> TABS
     ARENAME -- include --> TABS
-    BASE -- "link tag" --> CSS
     AFORM -- "script tag in the head block" --> JS
 ```
 
-## 10. One request, start to finish
+Jinja runs on the server, before the page is sent. Alpine runs in the
+browser, after it arrives. A template can use both: Jinja fills in what is
+fixed for the page, and Alpine fills in the data.
 
-What happens when the browser opens the asset table, sorted by brand, on
-page 2. Every request follows this pattern: Flask finds the view, the view
-checks its input with Pydantic and reads rows with SQLAlchemy, then Jinja
-turns the result into HTML.
+| Written in the template | Who runs it | Example |
+| --- | --- | --- |
+| `{{ ... }}`, `{% ... %}` | Jinja, on the server | `{{ spec.title }}`, the admin tabs, `maxlength="{{ spec.max_length }}"` |
+| `x-...`, `:attr`, `@event` | Alpine, in the browser | `x-for="asset in items"`, `:href="sortUrl('brand')"`, `@click="remove(asset)"` |
+| a macro that writes `x-...` | Jinja writes it, Alpine runs it | `{{ f.field_errors("brand") }}` becomes `<p x-show="errors.brand" x-text="...">` |
 
-The view loads every holder on the page before it renders: one query for the
-employees and one for the locations. Without this, the template would send
-one SELECT for each holder. The session keeps only weak references to the
-objects it loads, so the view keeps the two lists in local variables. That
-way the holders stay in the session until `list_assets()` returns, and
-`asset.holder` finds them there without SQL.
+## 13. How an Alpine component works
+
+An Alpine component is a function that returns an object. The object's fields
+are the data the page shows, and its methods are what the page calls. Alpine
+watches the fields: when a method changes one, Alpine updates every part of
+the HTML that uses it. No code builds or changes HTML by hand.
+
+```mermaid
+flowchart LR
+    subgraph Component["assetTable() in static/js/assets.js"]
+        DATA["fields<br/>items, total, pages, query, loaded"]
+        METHODS["methods<br/>init(), load(), remove(asset),<br/>url(), sortUrl(), ariaSort()"]
+    end
+    subgraph Page["assets/list.html"]
+        XFOR["x-for=asset in items<br/>one table row per asset"]
+        XBIND["x-text, :href, :aria-sort, x-show<br/>cell text, links, Loading and empty rows"]
+        CLICK["@click=remove(asset)<br/>the Delete button"]
+    end
+    API["JSON API"]
+
+    DATA -- "a field changes:<br/>Alpine redraws what uses it" --> XFOR
+    DATA --> XBIND
+    CLICK -- "calls" --> METHODS
+    METHODS -- "api() sends fetch" --> API
+    API -- "JSON" --> METHODS
+    METHODS -- "set fields" --> DATA
+```
+
+The Alpine features this app uses:
+
+| Attribute or name | What it does | Where |
+| --- | --- | --- |
+| `x-data="assetTable"` | Sets up a component on this element and everything inside it | every page |
+| `init()` | A method Alpine calls once when it sets the component up: here it loads the data | every component |
+| `x-for` on a `<template>` | Repeats the template's element for each item in a list | table rows, select options |
+| `x-text` | Sets an element's text. Text, never HTML, so a name cannot inject a tag | table cells, messages |
+| `x-show` | Hides the element while the expression is false | Loading row, error messages |
+| `x-model` | Keeps a field and an input in step, both ways | every form field |
+| `:attr`, such as `:href` | Sets an attribute from an expression. `null` leaves it out | links, `aria-invalid`, `aria-sort` |
+| `@event`, such as `@click` | Runs code on an event. `@submit.prevent` also stops the normal form post | buttons, forms |
+| `x-cloak` | Hidden by `styles.css` until Alpine has set the element up | empty-table rows, errors |
+| `$store.flash` | Data shared by every component on the page | messages (section 18) |
+| `$nextTick()` | Waits until Alpine has updated the HTML | the asset form, before choosing a select's value |
+
+## 14. Opening a page, start to finish
+
+What happens when the browser opens the asset table, sorted by brand, on page
+2. It takes two requests: the first gets the page, and the second, sent by
+Alpine, gets the data. Every page follows this pattern.
+
+`list_assets()` in `services/assets.py` loads every holder on the page before
+it builds the JSON: one query for the employees and one for the locations.
+Without this, `asset.holder` would send one SELECT for each row. The session
+keeps only weak references to the objects it loads, so the function keeps the
+two lists in local variables until it has built every row.
 
 ```mermaid
 sequenceDiagram
     actor U as User
-    participant B as Browser
-    participant F as Flask
-    participant V as list_assets()
-    participant P as ListQuery (Pydantic)
-    participant S as db session (SQLAlchemy)
-    participant D as SQLite
-    participant J as Jinja
-
-    U->>B: Open /?sort=brand&page=2
-    B->>F: GET /?sort=brand&page=2
-    F->>V: the URL matches @app.get("/")
-    V->>P: parse_query(request.args)
-    P-->>V: ListQuery(sort="brand", order="asc", page=2, page_size=20)
-    V->>S: db.scalar(count of assets)
-    Note over S: the first use of db in this request creates its session
-    S->>D: SELECT count(*) FROM assets
-    D-->>S: 35
-    S-->>V: 35, so there are 2 pages
-    V->>S: db.scalars(select(Asset), sorted, limit, offset)
-    S->>D: SELECT ... FROM assets ORDER BY brand, id LIMIT 20 OFFSET 20
-    D-->>S: 15 rows
-    S-->>V: 15 Asset objects
-    V->>S: db.scalars(select(Employee) where id is in the employee holder_ids)
-    S->>D: SELECT ... FROM employees WHERE id IN (...)
-    V->>S: db.scalars(select(Location) where id is in the location holder_ids)
-    S->>D: SELECT ... FROM locations WHERE id IN (...)
-    Note over V,S: the employees and locations lists keep these objects<br/>in the session until list_assets() returns
-    V->>J: render_template("assets/list.html", assets=..., query=...)
-    J->>S: asset.holder for each row
-    S-->>J: db.get() finds it in the session, no SQL
-    J->>S: asset.category for each row
-    Note over J,S: each category is loaded on first use, then reused from the session
-    J-->>V: HTML
-    V-->>F: HTML
-    F->>S: request ends: teardown_appcontext calls db.remove()
-    F-->>B: 200 OK with the HTML
-```
-
-## 11. From a posted form to error messages
-
-A browser sends every form value as a string. Pydantic checks the values and
-converts them. When something is wrong, `form_errors()` turns Pydantic's
-error list into a dictionary: field name to messages. The template shows each
-message under its field.
-
-```mermaid
-flowchart TB
-    FORM["request.form, all strings<br/>serial_number='  ', category_id='3', holder='location:2'"]
-    DROP["Drop the empty values<br/>so a blank field counts as not sent"]
-    VALIDATE["AssetForm.model_validate(data)"]
-    OK["An AssetForm object<br/>category_id is now the int 3<br/>the text is stripped"]
-    ERR["ValidationError<br/>exc.errors() is a list of dicts<br/>with loc, type and msg"]
-    MAP["form_errors(exc)<br/>missing or string_too_short becomes<br/>'This field is required.'"]
-    DICT["errors = {'serial_number': ['This field is required.']}"]
-    TPL["assets/form.html<br/>f.field_errors('serial_number') shows the message<br/>f.invalid('serial_number') marks the input invalid"]
-
-    FORM --> DROP --> VALIDATE
-    VALIDATE -- valid --> OK
-    VALIDATE -- invalid --> ERR --> MAP --> DICT --> TPL
-```
-
-## 12. Saving an asset
-
-`save_asset()` saves both new and edited assets. It runs the checks in this
-order and stops at the first one that fails. A failed check shows the form
-again, keeping what the user typed. The database also refuses a duplicate
-serial number, and a category or holder that someone deleted after the
-`db.get()` check, so `commit()` can fail too. The SQLite error code
-(`exc.orig.sqlite_errorcode`) says which constraint failed, and
-`TriggerError.from_exc()` says which trigger. Any other `IntegrityError`, such
-as a T101 bad holder_type, is raised again, so it shows as a 500 error with
-its real message.
-
-```mermaid
-flowchart TB
-    START(["POST /assets/new or /assets/7/edit"]) --> V{"AssetForm.model_validate<br/>passes?"}
-    V -- no --> E422a["422: the form again,<br/>a message under each bad field"]
-    V -- yes --> EDIT{"editing?"}
-    EDIT -- yes --> VER{"the form's hidden version<br/>equals asset.version?"}
-    VER -- no --> E409a["409: 'Someone else changed this asset'<br/>with a link to load the latest version"]
-    VER -- yes --> REFS
-    EDIT -- "no, a new asset" --> REFS{"db.get() finds the category<br/>and the holder, if one was picked?"}
-    REFS -- no --> E422b["422: 'Category 9 does not exist'<br/>or 'Location 9 does not exist'"]
-    REFS -- yes --> COPY["copy the fields into the Asset object<br/>db.add(asset)"]
-    COPY --> COMMIT{"db.commit()"}
-    COMMIT -- IntegrityError --> CODE{"db.rollback()<br/>which error?"}
-    CODE -- "SQLITE_CONSTRAINT_FOREIGNKEY" --> E409b["409: 'Category 9 does not exist'"]
-    CODE -- "TriggerError.HOLDER_MISSING, T102" --> E409d["409: 'Location 9 does not exist'"]
-    CODE -- "SQLITE_CONSTRAINT_UNIQUE" --> E409e["409: the serial number is already in use"]
-    CODE -- "anything else" --> E500["raise it again: 500"]
-    COMMIT -- StaleDataError --> E409c["db.rollback()<br/>409: someone else changed this asset"]
-    COMMIT -- ok --> DONE(["flash a message<br/>redirect to /"])
-```
-
-## 13. Adding an asset: Post/Redirect/Get
-
-After a successful save, the view does not render a page. It redirects, and
-the browser then loads the table with a GET. So refreshing the page repeats
-the GET, and does not add the asset a second time. `flash()` keeps the
-message in Flask's session cookie until the next page shows it.
-
-```mermaid
-sequenceDiagram
-    actor U as User
-    participant B as Browser
-    participant F as Flask (app.py)
+    participant B as Browser and Alpine
+    participant W as web/ page route
+    participant A as api/assets.py
+    participant SV as services/assets.py
     participant S as db session
     participant D as SQLite
 
-    U->>B: Fill in the form, click Save
-    B->>F: POST /assets/new
-    F->>F: save_asset(Asset()): validate with AssetForm
-    F->>S: db.get(Category, 1), db.get(Location, 2)
-    S->>D: SELECT ... (only rows not already in the session)
-    F->>S: db.add(asset), db.commit()
-    S->>D: INSERT INTO assets (..., version) VALUES (..., 1)
-    F->>F: flash("Asset SN-1 added.", "success")
-    Note over F: the message goes into the session cookie
-    F-->>B: 302 Found, Location: /
-    B->>F: GET /
-    F->>F: list_assets(), base.html calls get_flashed_messages()
-    F-->>B: 200 OK, the table with "Asset SN-1 added."
-    Note over B: Refresh now repeats GET /, not the POST
+    U->>B: Open /?sort=brand&page=2
+    B->>W: GET /?sort=brand&page=2
+    W-->>B: assets/list.html: an empty table with a Loading row
+    B->>B: load app.js and its imports, then Alpine.start()
+    Note over B: Alpine finds x-data="assetTable"<br/>and calls its init(), which calls load()
+    B->>A: fetch GET /api/assets?sort=brand&page=2
+    A->>A: parse_query(request.args) gives a ListQuery
+    A->>SV: list_assets(query)
+    SV->>S: count of assets
+    Note over S: the first use of db in this request creates its session
+    S->>D: SELECT count(*) FROM assets
+    D-->>SV: 35, so there are 2 pages
+    SV->>S: select(Asset), sorted, limit, offset
+    S->>D: SELECT ... FROM assets ORDER BY brand, id LIMIT 20 OFFSET 20
+    SV->>S: the employees and the locations these rows name
+    S->>D: SELECT ... FROM employees WHERE id IN (...)
+    S->>D: SELECT ... FROM locations WHERE id IN (...)
+    SV->>SV: asset_dict() for each row<br/>asset.holder is found in the session, no SQL
+    SV-->>A: a dict: items, total, page, pages, sort, order, page_size
+    A-->>B: 200 OK, Flask sends the dict as JSON
+    Note over A,S: the request ends: teardown_appcontext calls db.remove()
+    B->>B: load() sets items, total, pages and query
+    Note over B: Alpine redraws: x-for adds 15 rows,<br/>the Loading row hides, the paging buttons update
 ```
 
-## 14. Two people edit one asset: optimistic locking
+## 15. From the form to error messages
 
-Each asset has a `version` number. The edit form keeps it in a hidden field.
-`version_id_col` in `models.py` makes SQLAlchemy add `AND version = <old>` to
-every UPDATE and DELETE, and raise the version by 1. A save based on an old
-version is refused, instead of silently overwriting the other person's change.
+`x-model` keeps every field's value in the component's `values`. On submit,
+the component sends them as JSON. The service checks them with Pydantic.
+When something is wrong, `form_errors()` turns Pydantic's error list into a
+dictionary of field name to messages, and the API sends it back with status
+422. The component puts it in `errors`, and the macros in `_form.html` show
+each message under its field.
+
+```mermaid
+flowchart TB
+    MODEL["x-model on each field fills values<br/>{serial_number: '  ', category_id: '3', holder: 'location:2', ...}"]
+    SAVE["@submit.prevent=save<br/>api('POST', '/api/assets', values)"]
+    BODY["json_body() in api/__init__.py<br/>the body must be a JSON object"]
+    DROP["validate() in services/errors.py<br/>drops blank strings, so a blank field counts as not sent"]
+    VALIDATE["AssetForm.model_validate(values)"]
+    OK["An AssetForm object<br/>category_id is now the int 3<br/>the text is stripped"]
+    ERR["ValidationError<br/>exc.errors() is a list of dicts<br/>with loc, type and msg"]
+    MAP["form_errors(exc)<br/>missing or string_too_short becomes<br/>'This field is required.'"]
+    RAISE["raise Invalid(errors)"]
+    JSON["service_error() sends 422<br/>{errors: {serial_number: ['This field is required.']}, conflict: false}"]
+    COMP["assetForm.save()<br/>this.errors = errorsOf(result)"]
+    TPL["assets/form.html<br/>f.field_errors('serial_number'): x-show and x-text on errors.serial_number<br/>f.invalid('serial_number'): :aria-invalid on the input"]
+
+    MODEL --> SAVE --> BODY --> DROP --> VALIDATE
+    VALIDATE -- valid --> OK
+    VALIDATE -- invalid --> ERR --> MAP --> RAISE --> JSON --> COMP --> TPL
+```
+
+## 16. Saving an asset
+
+`_save()` in `services/assets.py` saves both new and edited assets. It runs
+the checks in this order and stops at the first one that fails, by raising a
+`ServiceError`. The form keeps what the user typed, since nothing reloads the
+page. The database also refuses a duplicate serial number, and a category or
+holder that someone deleted after the `db.get()` check, so `commit()` can
+fail too. The SQLite error code (`exc.orig.sqlite_errorcode`) says which
+constraint failed, and `TriggerError.from_exc()` says which trigger. Any other
+`IntegrityError`, such as a T101 bad holder_type, is raised again, so it
+shows as a 500 error with its real message.
+
+```mermaid
+flowchart TB
+    START(["POST /api/assets or PUT /api/assets/7"]) --> EDIT{"editing?"}
+    EDIT -- yes --> FIND{"update_asset(): _get(7)<br/>finds the asset?"}
+    FIND -- no --> E404["NotFound: 404<br/>'Asset 7 not found'"]
+    FIND -- yes --> V
+    EDIT -- "no, create_asset()" --> V{"validate(AssetForm, values)<br/>passes?"}
+    V -- no --> E422a["Invalid: 422<br/>a message for each bad field"]
+    V -- yes --> NEWQ{"editing?"}
+    NEWQ -- yes --> VER{"values version<br/>equals asset.version?"}
+    VER -- no --> E409a["Conflict, conflict=True: 409<br/>'Someone else changed this asset'"]
+    VER -- yes --> REFS
+    NEWQ -- no --> REFS{"db.get() finds the category<br/>and the holder, if one was picked?"}
+    REFS -- no --> E422b["Invalid: 422<br/>'Category 9 does not exist'<br/>or 'Location 9 does not exist'"]
+    REFS -- yes --> COPY["copy the fields into the Asset object<br/>db.add(asset)"]
+    COPY --> COMMIT{"db.commit()"}
+    COMMIT -- IntegrityError --> CODE{"db.rollback()<br/>which error?"}
+    CODE -- "SQLITE_CONSTRAINT_FOREIGNKEY" --> E409b["Conflict: 409<br/>'Category 9 does not exist'"]
+    CODE -- "TriggerError.HOLDER_MISSING, T102" --> E409d["Conflict: 409<br/>'Location 9 does not exist'"]
+    CODE -- "SQLITE_CONSTRAINT_UNIQUE" --> E409e["Conflict: 409<br/>the serial number is already in use"]
+    CODE -- "anything else" --> E500["raise it again: 500"]
+    COMMIT -- StaleDataError --> E409c["db.rollback()<br/>Conflict, conflict=True: 409"]
+    COMMIT -- ok --> DONE(["return asset_dict(asset)<br/>201 for a new asset, 200 for an edit"])
+```
+
+## 17. Adding an asset, then the table
+
+The form sends the new asset with `fetch`, so the browser does not leave the
+page while it saves. Only when the API says it worked does the component move
+to the table, with `location.href = "/"`. That is a plain GET, so refreshing
+the table never sends the asset again. The success message travels to the
+next page in `sessionStorage` (section 18).
+
+```mermaid
+sequenceDiagram
+    actor U as User
+    participant B as Browser and Alpine
+    participant F as Flask
+    participant SV as services/assets.py
+    participant D as SQLite
+
+    U->>B: Fill in the form, click Save
+    B->>B: @submit.prevent stops the normal form post, calls save()
+    B->>F: fetch POST /api/assets, the values as JSON
+    F->>SV: create_asset(values)
+    SV->>SV: validate with AssetForm, db.get() the category and holder
+    SV->>D: INSERT INTO assets (..., version) VALUES (..., 1)
+    SV-->>F: asset_dict(asset)
+    F-->>B: 201 Created, the asset as JSON
+    B->>B: $store.flash.next("Asset SN-1 added.")<br/>writes it to sessionStorage
+    B->>F: location.href = "/" sends GET /
+    F-->>B: assets/list.html
+    B->>B: Alpine starts: the flash store's init() shows the message<br/>and removes it from sessionStorage
+    B->>F: fetch GET /api/assets
+    F-->>B: 200, the table's rows
+    Note over B: Refresh now repeats GET / only.<br/>The message is gone from sessionStorage, so it shows once.
+```
+
+If the save fails, nothing moves: the component sets `errors` and `conflict`
+from the JSON, and the form shows the messages next to what the user typed.
+
+## 18. Messages at the top of the page
+
+The messages live in an Alpine store, `$store.flash`, from
+`static/js/flash.js`. `base.html` draws one `<p>` for each message in it with
+`x-for`, so any component can add a message and it appears.
+
+A message is shown one of two ways:
+
+- `show()`: now, on this page. Used when the page stays where it is, such as
+  after deleting a row or adding an admin item.
+- `next()`: on the next page. Used just before moving to another page, such as
+  after saving an asset or renaming an item. Moving to another page starts a
+  new copy of Alpine with an empty store, so the message is kept in the tab's
+  `sessionStorage` on the way.
+
+```mermaid
+flowchart LR
+    subgraph ThisPage["This page"]
+        SHOW["$store.flash.show(message)"] --> MSGS["store.messages"]
+        NEXT["$store.flash.next(message)"] --> SS[("sessionStorage<br/>key: flash")]
+        MSGS --> BASE["base.html<br/>x-for draws each message"]
+    end
+    subgraph NextPage["The next page"]
+        INIT["flash store init()<br/>when Alpine starts"] --> READ["read the message,<br/>then remove it"]
+        READ --> MSGS2["store.messages"] --> BASE2["base.html shows it"]
+    end
+    SS -- "the tab keeps it<br/>across the page change" --> INIT
+```
+
+## 19. Two people edit one asset: optimistic locking
+
+Each asset has a `version` number. The edit form gets it with the asset and
+sends it back with the save. `version_id_col` in `models.py` makes SQLAlchemy
+add `AND version = <old>` to every UPDATE and DELETE, and raise the version by
+1. A save based on an old version is refused, instead of silently overwriting
+the other person's change. Delete works the same way, with the version in
+the URL: `DELETE /api/assets/7?version=1`.
 
 ```mermaid
 sequenceDiagram
     actor A as Alice
     actor Bo as Bob
-    participant F as Flask
+    participant F as Flask and the services
     participant D as SQLite
 
-    A->>F: GET /assets/7/edit
-    F-->>A: form with hidden version 1
-    Bo->>F: GET /assets/7/edit
-    F-->>Bo: form with hidden version 1
-    A->>F: POST /assets/7/edit, version 1, brand HP
+    A->>F: GET /api/assets/7, from the edit page
+    F-->>A: the asset, version 1
+    Bo->>F: GET /api/assets/7
+    F-->>Bo: the asset, version 1
+    A->>F: PUT /api/assets/7, version 1, brand HP
     F->>D: SELECT asset 7: version 1, it matches
     F->>D: UPDATE assets SET brand='HP', version=2 WHERE id=7 AND version=1
     D-->>F: 1 row changed
-    F-->>A: 302 to /, "Asset ... saved."
-    Bo->>F: POST /assets/7/edit, version 1, brand Dell
+    F-->>A: 200, the asset with version 2
+    Bo->>F: PUT /api/assets/7, version 1, brand Dell
     F->>D: SELECT asset 7: version is now 2
-    F-->>Bo: 409, the form with "Someone else changed this asset"<br/>and a link to load the latest version
-    Note over F,D: If Alice's UPDATE lands between Bob's SELECT and his UPDATE,<br/>Bob's UPDATE ... WHERE version=1 changes 0 rows.<br/>SQLAlchemy raises StaleDataError, and Bob sees the same 409 page.
+    F-->>Bo: 409, conflict true, "Someone else changed this asset"
+    Note over Bo: conflict is true, so the form also shows<br/>a link to load the latest version
+    Note over F,D: If Alice's UPDATE lands between Bob's SELECT and his UPDATE,<br/>Bob's UPDATE ... WHERE version=1 changes 0 rows.<br/>SQLAlchemy raises StaleDataError, and Bob gets the same 409.
 ```
 
-## 15. Life of an object in the session
+## 20. Life of an object in the session
 
 A SQLAlchemy object moves through these states. Knowing them explains when
 SQL is sent: `add()` only plans an INSERT, and `commit()` (or a flush) sends
@@ -642,11 +997,12 @@ stateDiagram-v2
     end note
 ```
 
-## 16. Sorting and paging the asset table
+## 21. Sorting and paging the asset table
 
 Clicking the Brand or Category header cycles through three sort orders.
-Clicking a header always goes back to page 1. `list_params()` leaves default
-values out of the URL, so the default table is just `/`.
+Clicking a header always goes back to page 1. The links are plain links that
+load the page again; `sortUrl()` and `url()` in the `assetTable` component
+build them, and leave default values out, so the default table is just `/`.
 
 ```mermaid
 stateDiagram-v2
@@ -666,73 +1022,96 @@ stateDiagram-v2
     end note
 ```
 
-The URL becomes a `ListQuery`, and the `ListQuery` becomes one SQL query.
-Rows with the same brand or category stay in ID order, so no row shows up on
-two pages.
+The component sends the page's query string to the API unchanged. The API
+turns it into a `ListQuery`, and the service turns the `ListQuery` into one
+SQL query. Rows with the same brand or category stay in ID order, so no row
+shows up on two pages. The API answers with the sort and page it really
+used, and the component shows that in the address bar with
+`history.replaceState()`, which changes the address without loading the page.
 
 ```mermaid
 flowchart LR
-    URL["/?sort=category&order=desc&page=2&page_size=10"] --> LQ["ListQuery<br/>sort='category', order='desc'<br/>page=2, page_size=10"]
-    LQ --> SQL["SELECT assets.* FROM assets<br/>JOIN categories ON categories.id = assets.category_id<br/>ORDER BY categories.name DESC, assets.id<br/>LIMIT 10 OFFSET 10"]
-    BAD["/?page=abc"] --> DEF["validation fails, so parse_query()<br/>returns the defaults: ListQuery()"]
-    BIG["/?page=99"] --> LAST["page is past the last page:<br/>redirect to the last page"]
+    URL["/?sort=category&order=desc&page=2&page_size=10"] --> LOAD["assetTable.load()<br/>GET /api/assets + location.search"]
+    LOAD --> LQ["parse_query() in api/assets.py<br/>ListQuery: sort='category', order='desc'<br/>page=2, page_size=10"]
+    LQ --> SQL["list_assets() in services/assets.py<br/>SELECT assets.* FROM assets<br/>JOIN categories ON categories.id = assets.category_id<br/>ORDER BY categories.name DESC, assets.id<br/>LIMIT 10 OFFSET 10"]
+    BAD["/?page=abc"] --> DEF["validation fails, so parse_query()<br/>returns the defaults: ListQuery()<br/>the address becomes /"]
+    BIG["/?page=99"] --> LAST["page is past the last page:<br/>the service uses the last page and says so<br/>the address becomes /?page=2"]
 ```
 
-## 17. Admin pages
+## 22. Admin pages
 
-The categories, employees and locations pages share one set of views. The
-`LISTS` dictionary in `app.py` holds what differs between them: the
-SQLAlchemy model, the Pydantic form, the labels and the maximum length. A
-duplicate category or location name makes `commit()` raise `IntegrityError`,
-which shows "already exists" under the field.
+The categories, employees and locations pages share one set of page routes,
+API routes and service functions. The `LISTS` dictionary in
+`services/lists.py` holds what differs between them: the SQLAlchemy model,
+the Pydantic form, the labels and the maximum length. The page routes use it
+for the tabs, the titles, the input's `maxlength`, and a 404 for an unknown
+list. The services use it for the model and the form. A duplicate category or
+location name makes `commit()` raise `IntegrityError`, which shows "already
+exists" under the field.
 
 ```mermaid
 flowchart TB
-    URL["/admin/#lt;list_name#gt;"] --> SPEC{"get_spec(list_name):<br/>a key in LISTS?"}
-    SPEC -- no --> NF["404"]
+    URL["/admin/#lt;list_name#gt; or /api/lists/#lt;list_name#gt;"] --> SPEC{"a key in LISTS?"}
+    SPEC -- no --> NF["page: abort(404)<br/>API: NotFound, 404"]
     SPEC -- categories --> C["ListSpec<br/>model Category, form CategoryForm<br/>up to 50 characters"]
     SPEC -- employees --> E["ListSpec<br/>model Employee, form NameForm<br/>up to 100 characters"]
     SPEC -- locations --> L["ListSpec<br/>model Location, form NameForm<br/>up to 100 characters"]
-    C --> VIEWS
-    E --> VIEWS
-    L --> VIEWS
-    VIEWS["The same three views for every list<br/>admin_list: the table and the Add form<br/>admin_rename: the rename form<br/>admin_delete: delete"]
+    C --> SHARED
+    E --> SHARED
+    L --> SHARED
+    SHARED["The same code for every list<br/>pages: admin_list, admin_rename<br/>services: list_items, add_item, rename_item, delete_item"]
 ```
 
 An item that an asset still uses cannot be deleted. `assets_using()` counts
 those assets first. If another request adds an asset between the count and
 the commit, the database refuses the DELETE: the foreign key for a category,
-a trigger for an employee or a location.
+a trigger for an employee or a location. Either way the page stays where it
+is: the component shows the message and loads the list again.
 
 ```mermaid
 flowchart LR
-    DEL["POST /admin/locations/3/delete"] --> GET{"db.get(Location, 3)"}
-    GET -- None --> NF["flash: Location 3 not found"]
+    CLICK["Delete button<br/>adminList.remove(item)"] --> CONFIRM{"confirm()"}
+    CONFIRM -- cancel --> STAY["nothing happens"]
+    CONFIRM -- ok --> DEL["DELETE /api/lists/locations/3<br/>delete_item()"]
+    DEL --> GET{"db.get(Location, 3)"}
+    GET -- None --> NF["NotFound, 404<br/>Location 3 not found"]
     GET -- found --> COUNT{"assets_using(item)<br/>SELECT count(*) FROM assets<br/>WHERE holder_type='location'<br/>AND holder_id=3"}
-    COUNT -- "1 or more" --> REFUSE["flash: Location 'Warehouse' still has 4 assets.<br/>Move or delete them first."]
+    COUNT -- "1 or more" --> REFUSE["Conflict, 409<br/>Location 'Warehouse' still has 4 assets.<br/>Move or delete them first."]
     COUNT -- 0 --> COMMIT{"db.delete(item)<br/>db.commit()"}
-    COMMIT -- ok --> GO["flash: Location 'Warehouse' deleted."]
-    COMMIT -- "IntegrityError<br/>location_delete_unused" --> RACE["db.rollback()<br/>flash: Location 'Warehouse' was not deleted:<br/>an asset now uses it."]
-    NF --> BACK["redirect to /admin/locations"]
-    REFUSE --> BACK
-    GO --> BACK
-    RACE --> BACK
+    COMMIT -- ok --> GO["200<br/>the page shows: Location 'Warehouse' deleted."]
+    COMMIT -- "IntegrityError<br/>location_delete_unused" --> RACE["db.rollback()<br/>Conflict, 409: an asset now uses it"]
+    NF --> SHOWERR["$store.flash.show(the message, error)"]
+    REFUSE --> SHOWERR
+    RACE --> SHOWERR
+    GO --> RELOAD["load() gets the list again"]
+    SHOWERR --> RELOAD
 ```
 
-## 18. Brand autocomplete
+## 23. Brand autocomplete
 
 The server decides the order of the suggestions: the most used brands first,
-then A to Z. The JavaScript then completes what you type with the first
-suggestion that starts with it. Any other brand can still be typed and saved.
+then A to Z. The asset form gets them from the API and Alpine puts them in
+the `<datalist>`. `autocomplete.js` then completes what you type with the
+first suggestion that starts with it. Any other brand can still be typed and
+saved.
 
 ```mermaid
 flowchart LR
     Q["SELECT brand, count(*)<br/>FROM assets GROUP BY brand"] --> R["ranked_brands(usage)<br/>in brands.py"]
     B["BRANDS in brands.py<br/>117 names"] --> R
-    R --> O["one list: most used first,<br/>then A to Z ignoring case"]
-    O --> DL["#lt;datalist#gt; options<br/>in assets/form.html"]
+    R --> O["form_options() in services/assets.py<br/>most used first, then A to Z ignoring case"]
+    O --> API["GET /api/assets/options<br/>brands, with the categories and holders"]
+    API --> DL["assetForm.options.brands<br/>x-for fills the #lt;datalist#gt;"]
     DL --> JS["autocomplete.js bestMatch():<br/>an exact match ignoring case,<br/>else the first option that starts with the text"]
 ```
+
+`autocomplete.js` and Alpine's `x-model` both listen for the Brand field's
+`input` event, and the order matters. `autocomplete.js` must change the text
+first, so that `x-model` then reads the completed brand, not only the letters
+typed. So `base.html` puts each page's own scripts before `app.js`, which
+starts Alpine. When Escape puts back the typed letters, setting the text
+sends no event, so `autocomplete.js` sends an `input` event itself, to keep
+`x-model` in step.
 
 In the browser, the Brand field works like this. For example, typing "le"
 shows "Lenovo", with "novo" selected.
@@ -746,18 +1125,18 @@ stateDiagram-v2
     Typing --> Completing : type a letter, and a suggestion starts with the text
     Completing --> Completing : type the next letter, it completes again
     Completing --> Typing : Backspace or Delete removes the added letters
-    Completing --> Typing : Escape puts back what was typed
+    Completing --> Typing : Escape puts back what was typed and sends an input event
     Completing --> Typing : Tab, Right arrow or Enter keeps the completion
 ```
 
-## 19. Sample data: seed.py
+## 24. Sample data: seed.py
 
 `seed.py` is a script that you run yourself, like `init_db.py`. The web
 server is not involved: the script uses the SQLAlchemy session from
-`models.py` directly. Its `if __name__ == "__main__":` block reads the
-options with `argparse`, then calls `add_sample_data()`. Running it again
-adds more assets, but no duplicate locations or employees. With
-`--random-seed`, it makes the same data each time.
+`models.py` directly, not the services. Its `if __name__ == "__main__":`
+block reads the options with `argparse`, then calls `add_sample_data()`.
+Running it again adds more assets, but no duplicate locations or employees.
+With `--random-seed`, it makes the same data each time.
 
 ```mermaid
 flowchart TB
