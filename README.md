@@ -28,6 +28,13 @@ python seed.py
 flask run --debug
 ```
 
+## Tests
+```powershell
+uv run pytest tests/test_assets.py
+uv run pytest tests/test_mcp_server.py
+uv run pytest tests/test_triggers.py
+```
+
 `init_db.py` creates `assets.sqlite` next to `app.py`, with its tables,
 triggers and 5 default categories. Run it before anything else. Running it
 again is safe: it keeps the data you have, and adds any missing tables and
