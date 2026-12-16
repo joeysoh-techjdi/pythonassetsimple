@@ -10,7 +10,7 @@ The app is built in layers. Each layer calls only the one below it:
     static/js/             it; Alpine.js on the page calls the API and fills it in
     api/                   the JSON API at /api: reads the request, calls a service
     services/, schemas.py  the rules: checks, version numbers, database errors
-    models.py              the tables (SQLAlchemy) in one SQLite file
+    models.py, database.py the tables and the session (SQLAlchemy), one SQLite file
 
 Flask decides which page each URL shows, and every link loads a new page. So
 this is a multi-page app whose pages draw their data in the browser: not a
@@ -19,7 +19,7 @@ single-page app, and not MVC (see mermaid.md, section 3).
 
 from flask import Flask
 
-from models import db
+from database import db
 
 
 def create_app():

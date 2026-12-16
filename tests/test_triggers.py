@@ -4,30 +4,22 @@ Category 1 comes from the default categories; the holders fixture adds
 employee 1 (Ann) and location 1 (HQ).
 """
 
-import sqlite3
 from contextlib import contextmanager
 
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
-from db_messages import TriggerError
-from models import engine
-
-BAD_TYPE = TriggerError.BAD_HOLDER_TYPE
-HOLDER_MISSING = TriggerError.HOLDER_MISSING
-EMPLOYEE_HAS_ASSETS = TriggerError.EMPLOYEE_HAS_ASSETS
-LOCATION_HAS_ASSETS = TriggerError.LOCATION_HAS_ASSETS
+from database import DBError, engine
 
 
 @contextmanager
 def raises(error):
-    """Expect exactly this trigger error: the whole text, code included."""
+    """Expect exactly this trigger error: the trigger code, and the whole text."""
     with pytest.raises(IntegrityError) as info:
         yield
-    assert info.value.orig.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_TRIGGER
-    assert TriggerError.from_exc(info.value) is error
-
+    assert info.value.orig.sqlite_errorcode == DBError.TRIGGER.value
+    assert DBError.get_error(info.value) is error
 
 
 def run(sql, **params):
@@ -71,14 +63,14 @@ def test_insert_valid_holder(holders, holder_type, holder_id):
     (None, 1),             # id without a type
 ])
 def test_insert_missing_holder(holders, holder_type, holder_id):
-    with raises(HOLDER_MISSING):
+    with raises(DBError.HOLDER_MISSING):
         insert_asset(holder_type, holder_id)
     assert count("assets") == 0
 
 
 def test_insert_bad_holder_type_gives_type_message(holders):
     # A bad type also fails the "exists" check; the type message must win.
-    with raises(BAD_TYPE):
+    with raises(DBError.BAD_HOLDER_TYPE):
         insert_asset("robot", 1)
 
 
@@ -97,9 +89,9 @@ def test_update_to_no_holder(holders):
 
 
 @pytest.mark.parametrize("holder_type, holder_id, message", [
-    ("employee", 99, HOLDER_MISSING),
-    ("employee", None, HOLDER_MISSING),
-    ("robot", 1, BAD_TYPE),
+    ("employee", 99, DBError.HOLDER_MISSING),
+    ("employee", None, DBError.HOLDER_MISSING),
+    ("robot", 1, DBError.BAD_HOLDER_TYPE),
 ])
 def test_update_to_bad_holder(holders, holder_type, holder_id, message):
     insert_asset("employee", 1)
@@ -115,7 +107,7 @@ def test_update_of_other_columns_does_not_fire(holders):
     insert_asset("employee", 1)
     set_holder("employee", 99)
     run(f"CREATE TRIGGER asset_update_holder_valid BEFORE UPDATE OF holder_type, holder_id "
-        f"ON assets BEGIN SELECT RAISE(ABORT, '{HOLDER_MISSING.text}'); END")
+        f"ON assets BEGIN SELECT RAISE(ABORT, '{DBError.HOLDER_MISSING.value}'); END")
     run("UPDATE assets SET brand = 'HP' WHERE id = 1")
     assert run("SELECT brand FROM assets").scalar() == "HP"
 
@@ -123,8 +115,8 @@ def test_update_of_other_columns_does_not_fire(holders):
 # -------------------------------------- employee/location_delete_unused
 
 @pytest.mark.parametrize("table, holder_type, message", [
-    ("employees", "employee", EMPLOYEE_HAS_ASSETS),
-    ("locations", "location", LOCATION_HAS_ASSETS),
+    ("employees", "employee", DBError.EMPLOYEE_HAS_ASSETS),
+    ("locations", "location", DBError.LOCATION_HAS_ASSETS),
 ])
 def test_delete_holder_with_assets_is_blocked(holders, table, holder_type, message):
     insert_asset(holder_type, 1)

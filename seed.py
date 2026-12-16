@@ -11,7 +11,8 @@ import re
 from sqlalchemy import select
 
 from brands import BRANDS
-from models import Asset, Category, Employee, Location, db
+from database import db
+from models import Asset, Category, Employee, Location
 
 LOCATIONS = (
     "HQ Floor 1",

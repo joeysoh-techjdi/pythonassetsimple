@@ -1,4 +1,4 @@
-"""The database: SQLite engine, session and tables (SQLAlchemy ORM).
+"""The tables (SQLAlchemy ORM). The engine and the session are in database.py.
 
 An asset can be held by a location, be on loan to an employee, or have no
 holder. That is stored as two columns: holder_type ("location" or "employee")
@@ -6,30 +6,8 @@ and holder_id, both NULL when there is no holder. A foreign key can point to
 only one table, so triggers in init_db.py check holder_id instead.
 """
 
-import os
-
-from sqlalchemy import Column, ForeignKey, Integer, String, create_engine, event
-from sqlalchemy.orm import (
-    DeclarativeBase,
-    object_session,
-    relationship,
-    scoped_session,
-    sessionmaker,
-)
-
-DATABASE = os.environ.get(
-    "DATABASE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets.sqlite")
-)
-
-engine = create_engine(f"sqlite:///{DATABASE}")
-
-# One session per request; app.py removes it when the request ends.
-db = scoped_session(sessionmaker(bind=engine))
-
-
-@event.listens_for(engine, "connect")
-def enable_foreign_keys(dbapi_connection, connection_record):
-    dbapi_connection.execute("PRAGMA foreign_keys = ON")
+from sqlalchemy import Column, ForeignKey, Integer, String
+from sqlalchemy.orm import DeclarativeBase, object_session, relationship
 
 
 class Base(DeclarativeBase):

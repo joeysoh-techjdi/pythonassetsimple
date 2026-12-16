@@ -5,7 +5,8 @@ from collections import namedtuple
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
-from models import Asset, Category, Employee, Location, db
+from database import db
+from models import Asset, Category, Employee, Location
 from schemas import CategoryForm, NameForm
 from services.errors import Conflict, NotFound, validate
 

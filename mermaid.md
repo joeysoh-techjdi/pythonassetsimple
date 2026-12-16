@@ -46,8 +46,8 @@ mindmap
       web blueprint returns HTML pages
         render_template, redirect, url_for, abort
       teardown_appcontext removes the session
-    SQLAlchemy in models.py and services
-      engine and scoped_session
+    SQLAlchemy in database.py, models.py and services
+      engine and scoped_session in database.py
       DeclarativeBase and Column
       ForeignKey and relationship
       select, scalars and get
@@ -55,9 +55,9 @@ mindmap
       version_id_col
       IntegrityError and StaleDataError
       create_all and the triggers in init_db.py
-    SQLite error codes
-      sqlite3 constants such as SQLITE_CONSTRAINT_UNIQUE
-      TriggerError codes T101 to T104 in db_messages.py
+    SQLite errors in database.py
+      DBError names the sqlite3 codes, such as UNIQUE
+      DBError also holds the text of each trigger error
     Pydantic in schemas.py
       BaseModel
       Annotated and StringConstraints
@@ -107,7 +107,7 @@ flowchart LR
         PYD["Pydantic models<br/>schemas.py"]
         JINJA["Jinja templates<br/>templates/"]
         STATIC["Static files<br/>static/"]
-        ORM["SQLAlchemy session and models<br/>models.py"]
+        ORM["SQLAlchemy session and models<br/>database.py, models.py"]
     end
     DB[("SQLite file<br/>assets.sqlite")]
     CLAUDE["Claude Desktop"]
@@ -149,7 +149,8 @@ The code is split into four layers. Each layer calls only the one below it.
   means. Services take plain values and return plain dicts. They do not
   import Flask, so you could call them from a script or a test without a web
   server.
-- **Data**: `models.py` holds the SQLAlchemy tables and the session.
+- **Data**: `models.py` holds the SQLAlchemy tables. `database.py` holds the
+  engine and the session, and names the SQLite errors the app looks for.
 
 ```mermaid
 flowchart TB
@@ -170,7 +171,7 @@ flowchart TB
         SCH["schemas.py<br/>Pydantic"]
     end
     subgraph Data["Data: the tables"]
-        MOD["models.py<br/>SQLAlchemy"]
+        MOD["models.py, database.py<br/>SQLAlchemy"]
     end
     DB[("assets.sqlite")]
 
@@ -231,9 +232,9 @@ section 3.
 | File | Layer | What it does | Main names |
 | --- | --- | --- | --- |
 | `app.py` | | Creates the Flask app, registers the `api` and `web` blueprints, and throws away each request's database session when the request ends. `flask run` finds the `app` object here. | `create_app()`, `app` |
-| `models.py` | Data | The database: the SQLite engine, the per-request session `db`, and the four tables as classes. Turns on foreign keys for each connection. Gives `Asset` its version counter for optimistic locking. | `engine`, `db`, `Base`, `Category`, `Employee`, `Location`, `Asset`, `HOLDERS` |
+| `database.py` | Data | The SQLite engine and the per-request session `db`. Turns on foreign keys for each connection. Also names the SQLite errors the app looks for: each `DBError` is an SQLite error code or the text of a trigger's error, and `DBError.get_error()` finds the one an `IntegrityError` came from. `init_db.py` builds the triggers from `DBError`. | `DATABASE`, `engine`, `db`, `DBError` |
+| `models.py` | Data | The four tables as classes. Gives `Asset` its version counter for optimistic locking. | `Base`, `Category`, `Employee`, `Location`, `Asset`, `HOLDERS` |
 | `schemas.py` | Services | Pydantic models for the data the API receives. They check each field and convert it, such as `"3"` to `3`. | `AssetForm`, `CategoryForm`, `NameForm`, `ListQuery` |
-| `db_messages.py` | Services | The error text of each SQLite trigger, with a code such as T102. `init_db.py` builds the triggers from it, and `services/assets.py` uses it to recognise a trigger's error. | `TriggerError` |
 | `brands.py` | Services | The list of known brands, and the order the asset form suggests them in: most used first, then A to Z. | `BRANDS`, `ranked_brands()` |
 | `services/__init__.py` | Services | Marks `services/` as a package, and says what belongs in it. | |
 | `services/errors.py` | Services | The errors a service raises when it cannot do what was asked, each with its HTTP status. Turns Pydantic's errors into `{field: [messages]}`. | `ServiceError`, `NotFound`, `Invalid`, `Conflict`, `validate()`, `form_errors()` |
@@ -251,7 +252,7 @@ section 3.
 | --- | --- | --- |
 | `init_db.py` | Script, run once: creates the tables and the four triggers, and gives a new database the five default categories. Safe to run again. | `init_db()`, `TRIGGERS`, `DEFAULT_CATEGORIES` |
 | `seed.py` | Script, optional: adds sample locations and employees, then random assets. | `add_sample_data()`, `add_missing()`, `LOCATIONS`, `EMPLOYEES`, `CATALOG` |
-| `tests/conftest.py` | Points the app at a temporary database before anything imports `models.py`, and gives each test a fresh database and a test client. | fixtures `fresh_db`, `client`, `holders` |
+| `tests/conftest.py` | Points the app at a temporary database before anything imports `database.py`, and gives each test a fresh database and a test client. | fixtures `fresh_db`, `client`, `holders` |
 | `tests/test_assets.py` | Tests the JSON API: add, edit, delete, sort and page, and each error status. Also checks that every page loads. | `post_asset()` and the `test_...` functions |
 | `tests/test_mcp_server.py` | Tests the MCP tools against the Flask app in the same process, through `httpx.WSGITransport`: add, edit and delete, a stale version, the API not running, and the tool hints. | fixture `api`, `call_tool()` and the `test_...` functions |
 | `tests/test_triggers.py` | Tests the SQLite triggers with plain SQL, without Flask. | `raises()`, `insert_asset()`, `set_holder()` and the `test_...` functions |
@@ -291,17 +292,18 @@ section 3.
 
 ## 5. Files and imports
 
-Each arrow points from a file to a file it imports. `models.py` imports
-nothing from this project, so every other file can use it. `schemas.py` does
+Each arrow points from a file to a file it imports. `database.py` and
+`models.py` import nothing from this project, so every other file can use them. `schemas.py` does
 not import `models.py`: the Pydantic models and the SQLAlchemy models are
 separate, and `services/assets.py` copies values from one to the other.
 
-`db_messages.py` holds `TriggerError`: the text each trigger raises. The
-triggers in `init_db.py` are built from it, and `services/assets.py` compares
-an `IntegrityError` with it, so the two cannot drift apart.
+`database.py` also holds the enum `DBError`. It names the SQLite error codes
+the app looks for, and holds the text each trigger raises. The triggers in
+`init_db.py` are built from it, and `services/assets.py` compares an
+`IntegrityError` with it, so both use the same text.
 
 `init_db.py` and `seed.py` are scripts that you run yourself, outside the web
-server. They use `models.py` directly, and the app does not import them. The
+server. They use `database.py` and `models.py` directly, and the app does not import them. The
 tests in `tests/` (run with `pytest`) import `app.py` and `init_db.py`, and
 build a new database in a temporary file for each run.
 
@@ -320,9 +322,9 @@ flowchart TB
         SL["services/lists.py<br/>LISTS"]
     end
     SCHEMAS["schemas.py<br/>Pydantic models"]
-    MODELS["models.py<br/>engine, session, tables"]
+    MODELS["models.py<br/>tables"]
     BRANDS["brands.py<br/>BRANDS, ranked_brands()"]
-    DBMSG["db_messages.py<br/>TriggerError"]
+    DATABASE["database.py<br/>engine, db, DBError"]
     subgraph Scripts["Scripts: python ..."]
         INITPY["init_db.py"]
         SEEDPY["seed.py"]
@@ -334,7 +336,7 @@ flowchart TB
 
     APP --> APII
     APP --> WEB
-    APP --> MODELS
+    APP --> DATABASE
     APII --> SERR
     APII -. "imports its route modules" .-> APIA
     APII -.-> APIL
@@ -349,19 +351,22 @@ flowchart TB
     SA --> SCHEMAS
     SA --> MODELS
     SA --> BRANDS
-    SA --> DBMSG
+    SA --> DATABASE
     SL --> SERR
     SL --> SCHEMAS
     SL --> MODELS
+    SL --> DATABASE
     INITPY --> MODELS
-    INITPY --> DBMSG
+    INITPY --> DATABASE
     SEEDPY --> MODELS
+    SEEDPY --> DATABASE
     SEEDPY --> BRANDS
     CONF --> APP
     CONF --> INITPY
     CONF --> MODELS
+    CONF --> DATABASE
     TESTS --> MODELS
-    TESTS --> DBMSG
+    TESTS --> DATABASE
 ```
 
 In the browser, the files load each other through tags and `import`. Every
@@ -421,17 +426,19 @@ when it is `employee`, a location id when it is `location`. A foreign key can
 point to only one table, so the holder has none (dotted lines below). Four
 SQLite triggers from `init_db.py` do its job instead:
 
-| Trigger | Fires on | Refuses, with the `TriggerError` it raises |
+| Trigger | Fires on | Refuses, with the `DBError` it raises |
 | --- | --- | --- |
-| `asset_insert_holder_valid` | INSERT into assets | a holder_type that is not employee, location or NULL (T101); then a holder that does not exist (T102) |
-| `asset_update_holder_valid` | UPDATE of holder_type or holder_id | a holder_type that is not employee, location or NULL (T101); then a holder that does not exist (T102) |
-| `employee_delete_unused` | DELETE from employees | an employee who still has assets (T103) |
-| `location_delete_unused` | DELETE from locations | a location that still has assets (T104) |
+| `asset_insert_holder_valid` | INSERT into assets | a holder_type that is not employee, location or NULL (`BAD_HOLDER_TYPE`); then a holder that does not exist (`HOLDER_MISSING`) |
+| `asset_update_holder_valid` | UPDATE of holder_type or holder_id | a holder_type that is not employee, location or NULL (`BAD_HOLDER_TYPE`); then a holder that does not exist (`HOLDER_MISSING`) |
+| `employee_delete_unused` | DELETE from employees | an employee who still has assets (`EMPLOYEE_HAS_ASSETS`) |
+| `location_delete_unused` | DELETE from locations | a location that still has assets (`LOCATION_HAS_ASSETS`) |
 
 Every trigger error reaches Python with the same SQLite code,
-`SQLITE_CONSTRAINT_TRIGGER`, so the code in the text (T101 to T104, from
-`db_messages.py`) tells them apart. A trigger that already exists is kept by
-`init_db.py`, so a changed message reaches only a new database.
+`DBError.TRIGGER`, so `DBError.get_error()` compares the text to tell them
+apart. A trigger that already exists is kept by `init_db.py`, so a changed
+text reaches only a new database. An older database keeps raising the old
+text, which no `DBError` matches: delete `assets.sqlite` and run `init_db.py`
+again.
 
 The services also check first, in `_save()` in `services/assets.py` and
 `assets_using()` in `services/lists.py`, to give a clear message. The foreign
@@ -914,11 +921,11 @@ the checks in this order and stops at the first one that fails, by raising a
 `ServiceError`. The form keeps what the user typed, since nothing reloads the
 page. The database also refuses a duplicate serial number, and a category or
 holder that someone deleted after the `db.get()` check, so `commit()` can
-fail too. The SQLite error code (`exc.orig.sqlite_errorcode`) says which
-constraint failed, and `TriggerError.from_exc()` says which trigger. A missing
+fail too. `DBError.get_error()` says what failed: it looks up the SQLite error
+code (`exc.orig.sqlite_errorcode`), or the text if a trigger raised it. A missing
 category or holder gives the same 422 whether the check or the database found
 it, so the user cannot tell the two apart. Any other
-`IntegrityError`, such as a T101 bad holder_type, is raised again, so it
+`IntegrityError`, such as `BAD_HOLDER_TYPE`, is raised again, so it
 shows as a 500 error with its real message.
 
 ```mermaid
@@ -938,9 +945,9 @@ flowchart TB
     REFS -- yes --> COPY["copy the fields into the Asset object<br/>db.add(asset)"]
     COPY --> COMMIT{"db.commit()"}
     COMMIT -- IntegrityError --> CODE{"db.rollback()<br/>which error?"}
-    CODE -- "SQLITE_CONSTRAINT_FOREIGNKEY" --> E422c["Invalid: 422<br/>'Category 9 does not exist'"]
-    CODE -- "TriggerError.HOLDER_MISSING, T102" --> E422d["Invalid: 422<br/>'Location 9 does not exist'"]
-    CODE -- "SQLITE_CONSTRAINT_UNIQUE" --> E409e["Conflict: 409<br/>the serial number is already in use"]
+    CODE -- "DBError.FOREIGN_KEY" --> E422c["Invalid: 422<br/>'Category 9 does not exist'"]
+    CODE -- "DBError.HOLDER_MISSING" --> E422d["Invalid: 422<br/>'Location 9 does not exist'"]
+    CODE -- "DBError.UNIQUE" --> E409e["Conflict: 409<br/>the serial number is already in use"]
     CODE -- "anything else" --> E500["raise it again: 500"]
     COMMIT -- StaleDataError --> E409c["db.rollback()<br/>Conflict, conflict=True: 409"]
     COMMIT -- ok --> DONE(["return asset_dict(asset)<br/>201 for a new asset, 200 for an edit"])
@@ -1214,7 +1221,7 @@ stateDiagram-v2
 
 `seed.py` is a script that you run yourself, like `init_db.py`. The web
 server is not involved: the script uses the SQLAlchemy session from
-`models.py` directly, not the services. Its `if __name__ == "__main__":`
+`database.py` directly, not the services. Its `if __name__ == "__main__":`
 block reads the options with `argparse`, then calls `add_sample_data()`.
 Running it again adds more assets, but no duplicate locations or employees.
 With `--random-seed`, it makes the same data each time.

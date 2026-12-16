@@ -59,7 +59,7 @@ browser ──GET /admin/employees──▶ web/        sends the HTML shell (pa
    │
    └──fetch /api/lists/employees─▶ api/       reads the request (API)
                                      └─▶ services/   the rules (services)
-                                           └─▶ models.py   the tables (data)
+                                           └─▶ models.py, database.py   the tables, the session (data)
 ```
 
 ## Pages
@@ -165,7 +165,8 @@ services' rules, and is the one choice to avoid.
 
 ```
 app.py          creates the Flask app and registers the two blueprints
-models.py       SQLAlchemy engine, session and tables
+models.py       the tables, as SQLAlchemy classes
+database.py     SQLAlchemy engine and session, and the SQLite errors the app looks for
 services/       the rules: assets.py, lists.py, errors.py (no Flask)
 api/            the JSON API at /api
 web/            the page routes: each sends an HTML shell
@@ -176,7 +177,6 @@ static/vendor/  Alpine.js 3.17.6, kept here so the app works offline
 static/         styles.css, and autocomplete.js for the Brand field
 schemas.py      Pydantic models for the API's bodies and the table's query string
 brands.py       brand suggestions, most used first
-db_messages.py  the errors the SQLite triggers raise
 mcp_server.py   MCP server for Claude Desktop: its tools call the JSON API
 init_db.py      script: creates the tables, the triggers and the default categories
 seed.py         script: adds sample locations, employees and assets

@@ -1,7 +1,6 @@
 """Assets: the paged table, and add, edit and delete."""
 
 import math
-import sqlite3
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -9,8 +8,8 @@ from sqlalchemy.orm import selectinload
 from sqlalchemy.orm.exc import StaleDataError
 
 from brands import ranked_brands
-from db_messages import TriggerError
-from models import HOLDERS, Asset, Category, Employee, Location, db
+from database import DBError, db
+from models import HOLDERS, Asset, Category, Employee, Location
 from schemas import AssetForm
 from services.errors import Conflict, Invalid, NotFound, validate
 from services.lists import all_rows, item_dict
@@ -146,14 +145,14 @@ def _save(asset, values):
         # Someone can delete the category or the holder between the checks
         # above and this commit. The database then refuses the asset, and the
         # user gets the same 422 as from the checks.
-        code = exc.orig.sqlite_errorcode
-        if code == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY:  # assets.category_id
+        error = DBError.get_error(exc)
+        if error == DBError.FOREIGN_KEY:  # assets.category_id
             raise Invalid({"category_id": [f"Category {data.category_id} does not exist"]}) from None
-        if TriggerError.from_exc(exc) is TriggerError.HOLDER_MISSING:  # a trigger from init_db.py
+        if error == DBError.HOLDER_MISSING:  # a trigger from init_db.py
             raise Invalid(
                 {"holder": [f"{data.holder_type.title()} {data.holder_id} does not exist"]}
             ) from None
-        if code == sqlite3.SQLITE_CONSTRAINT_UNIQUE:  # serial numbers are unique
+        if error == DBError.UNIQUE:  # serial numbers are unique
             raise Conflict(
                 {"serial_number": [f"Serial number '{data.serial_number}' is already in use"]}
             ) from None

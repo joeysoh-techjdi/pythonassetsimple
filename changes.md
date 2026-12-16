@@ -13,6 +13,7 @@ Each link goes to the changes made after that commit, oldest first.
 - [b9e0c37 handle server-down and failed loads in the UI, JSON errors under /api, fewer queries for the asset table](#b9e0c37)
 - [2b91456 added mcp server for claude desktop that calls the json api, fixed asset form options import, changes.md contents links, moved changes.md rules to global claude.md](#2b91456)
 - [6ca9098 MCP tests call the tools through an MCP client like an agent, update_asset requires holder](#6ca9098)
+- [f3efa1e updated readme](#f3efa1e)
 
 <a id="fd4054e"></a>
 
@@ -723,4 +724,137 @@ pass `description` on every `update_asset` call, so they did not change.
      holder: str | None,
 -    description: str = "",
 +    description: str,
+```
+
+<a id="f3efa1e"></a>
+
+## f3efa1e updated readme
+
+### db_messages.py becomes database.py, and holds the engine and the session
+
+**Files:** `db_messages.py` (renamed to `database.py`), `database.py`,
+`models.py`, `app.py`, `init_db.py`, `seed.py`, `services/assets.py`,
+`services/lists.py`, `tests/conftest.py`, `tests/test_assets.py`,
+`tests/test_triggers.py`, `README.md`, `mermaid.md`
+
+**Why:** `models.py` did two jobs: it described the tables and it opened the
+connection. Now `database.py` is about the connection and its errors, and
+`models.py` is only about the tables.
+
+**How:** SQLAlchemy does not need the two together. A model class inherits
+from `Base`, which only records the tables in `Base.metadata`. It does not
+know about any database. The engine knows how to connect, and the session
+(`db`) sends the models' SQL through the engine it is bound to. They meet only
+when used, as in `Base.metadata.create_all(engine)` or `db.get(Asset, 1)`.
+
+`db` is bound to `engine`, so the engine moved with it, and so did `DATABASE`
+(the file path) and the listener that turns on foreign keys for each new
+connection. If they had stayed in `models.py`, `database.py` would have to
+import from it. Now neither file imports the other. Every file that used
+`db`, `engine` or `DATABASE` imports it from `database`. `TriggerError`, which
+was in `db_messages.py`, became `DBError`: see the next entry.
+
+```diff
+ # database.py
++DATABASE = os.environ.get(
++    "DATABASE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets.sqlite")
++)
++
++engine = create_engine(f"sqlite:///{DATABASE}")
++
++# One session per request; app.py removes it when the request ends.
++db = scoped_session(sessionmaker(bind=engine))
++
++
++@event.listens_for(engine, "connect")
++def enable_foreign_keys(dbapi_connection, connection_record):
++    dbapi_connection.execute("PRAGMA foreign_keys = ON")
+
+ # models.py: the same lines removed
+
+ # app.py
+-from models import db
++from database import db
+
+ # init_db.py
+-from db_messages import TriggerError
+-from models import DATABASE, Base, Category, engine
++from database import DATABASE, DBError, engine
++from models import Base, Category
+
+ # services/lists.py and seed.py
+-from models import Asset, Category, Employee, Location, db
++from database import db
++from models import Asset, Category, Employee, Location
+```
+
+### DBError: one enum for the SQLite error codes and the trigger texts
+
+**Files:** `database.py`, `init_db.py`, `services/assets.py`,
+`tests/test_triggers.py`, `mermaid.md`
+
+**Why:** the codes the app looks for were `sqlite3` constants written where
+they were used, and the trigger errors were in a separate enum,
+`TriggerError`. To find out what went wrong, `_save()` had to check the code
+for some errors and the text for others. Now one enum lists them all, and one
+method finds the right one.
+
+**How:** when SQLite refuses a write, SQLAlchemy raises its own
+`IntegrityError` and keeps the `sqlite3` exception in `exc.orig`. Its
+`sqlite_errorcode` is a plain number that says which kind of constraint
+failed. That is enough for a foreign key or a unique column. All four triggers
+share the one code `SQLITE_CONSTRAINT_TRIGGER`, so for that code
+`DBError.get_error()` looks up the text from `RAISE(ABORT, ...)` instead. It
+returns `None` for any other error, and `_save()` then raises the error again.
+
+`DBError` is a plain `Enum`, because its values are numbers and texts. A
+member of a plain `Enum` never equals its value: `1811 == DBError.TRIGGER` is
+false, and `1811 == DBError.TRIGGER.value` is true. So compare a number from
+SQLite with `.value`, and compare the result of `get_error()` with the member.
+
+The texts no longer start with T101 to T104, since the whole text is compared
+and each one is different. `init_db.py` keeps triggers that already exist, so
+an older database still raises `"T102: asset holder does not exist"`, which no
+`DBError` matches: the user would get a 500 error instead of a 422. After this
+change, delete `assets.sqlite`, then run `init_db.py` and `seed.py` again.
+
+```diff
+ # database.py
++class DBError(Enum):
++    FOREIGN_KEY = sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY
++    UNIQUE = sqlite3.SQLITE_CONSTRAINT_UNIQUE
++    TRIGGER = sqlite3.SQLITE_CONSTRAINT_TRIGGER
++    BAD_HOLDER_TYPE = "asset holder_type must be employee or location"
++    HOLDER_MISSING = "asset holder does not exist"
++    EMPLOYEE_HAS_ASSETS = "employee still has assets"
++    LOCATION_HAS_ASSETS = "location still has assets"
++
++    @classmethod
++    def get_error(cls, exc):
++        """The DBError an IntegrityError came from, or None."""
++        code = exc.orig.sqlite_errorcode
++        key = str(exc.orig) if code == cls.TRIGGER.value else code
++        return next((e for e in cls if e.value == key), None)
+
+ # init_db.py: the same change in each trigger
+-        SELECT RAISE(ABORT, '{TriggerError.HOLDER_MISSING.text}')
++        SELECT RAISE(ABORT, '{DBError.HOLDER_MISSING.value}')
+
+ # services/assets.py
+ def _save(asset, values):
+-        code = exc.orig.sqlite_errorcode
+-        if code == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY:  # assets.category_id
++        error = DBError.get_error(exc)
++        if error == DBError.FOREIGN_KEY:  # assets.category_id
+-        if TriggerError.from_exc(exc) is TriggerError.HOLDER_MISSING:  # a trigger from init_db.py
++        if error == DBError.HOLDER_MISSING:  # a trigger from init_db.py
+-        if code == sqlite3.SQLITE_CONSTRAINT_UNIQUE:  # serial numbers are unique
++        if error == DBError.UNIQUE:  # serial numbers are unique
+
+ # tests/test_triggers.py
+ def raises(error):
+-    assert info.value.orig.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_TRIGGER
+-    assert TriggerError.from_exc(info.value) is error
++    assert info.value.orig.sqlite_errorcode == DBError.TRIGGER.value
++    assert DBError.get_error(info.value) is error
 ```

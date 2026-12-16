@@ -1,14 +1,15 @@
 import os
 import tempfile
 
-# models.py builds its engine from DATABASE on import, so set it first.
+# database.py builds its engine from DATABASE on import, so set it first.
 os.environ["DATABASE"] = os.path.join(tempfile.mkdtemp(), "test.sqlite")
 
 import pytest  # noqa: E402
 
 from app import app  # noqa: E402
+from database import db, engine  # noqa: E402
 from init_db import init_db  # noqa: E402
-from models import Base, Employee, Location, db, engine  # noqa: E402
+from models import Base, Employee, Location  # noqa: E402
 
 
 @pytest.fixture

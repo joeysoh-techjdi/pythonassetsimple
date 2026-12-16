@@ -9,8 +9,8 @@ database, delete assets.sqlite and run this again.
 from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 
-from db_messages import TriggerError
-from models import DATABASE, Base, Category, engine
+from database import DATABASE, DBError, engine
+from models import Base, Category
 
 DEFAULT_CATEGORIES = ("Laptop", "Desktop", "Monitor", "Phone", "Printer")
 
@@ -22,8 +22,8 @@ DEFAULT_CATEGORIES = ("Laptop", "Desktop", "Monitor", "Phone", "Printer")
 # or delete a row between the trigger's check and the write.
 #
 # RAISE(ABORT, ...) cancels the statement, and SQLAlchemy raises IntegrityError
-# with the message. services/assets.py compares it with TriggerError
-# (db_messages.py).
+# with the message. services/assets.py compares it with DBError
+# (database.py).
 #
 # The two holder_valid triggers make two checks, in the order written:
 # 1. holder_type must be 'employee', 'location' or NULL. (NULL NOT IN (...) is
@@ -37,9 +37,9 @@ TRIGGERS = (
     CREATE TRIGGER IF NOT EXISTS asset_insert_holder_valid
     BEFORE INSERT ON assets
     BEGIN
-        SELECT RAISE(ABORT, '{TriggerError.BAD_HOLDER_TYPE.text}')
+        SELECT RAISE(ABORT, '{DBError.BAD_HOLDER_TYPE.value}')
         WHERE NEW.holder_type NOT IN ('employee', 'location');
-        SELECT RAISE(ABORT, '{TriggerError.HOLDER_MISSING.text}')
+        SELECT RAISE(ABORT, '{DBError.HOLDER_MISSING.value}')
         WHERE (NEW.holder_type IS NOT NULL OR NEW.holder_id IS NOT NULL)
           AND NOT EXISTS (SELECT 1 FROM employees WHERE NEW.holder_type = 'employee' AND id = NEW.holder_id)
           AND NOT EXISTS (SELECT 1 FROM locations WHERE NEW.holder_type = 'location' AND id = NEW.holder_id);
@@ -49,9 +49,9 @@ TRIGGERS = (
     CREATE TRIGGER IF NOT EXISTS asset_update_holder_valid
     BEFORE UPDATE OF holder_type, holder_id ON assets
     BEGIN
-        SELECT RAISE(ABORT, '{TriggerError.BAD_HOLDER_TYPE.text}')
+        SELECT RAISE(ABORT, '{DBError.BAD_HOLDER_TYPE.value}')
         WHERE NEW.holder_type NOT IN ('employee', 'location');
-        SELECT RAISE(ABORT, '{TriggerError.HOLDER_MISSING.text}')
+        SELECT RAISE(ABORT, '{DBError.HOLDER_MISSING.value}')
         WHERE (NEW.holder_type IS NOT NULL OR NEW.holder_id IS NOT NULL)
           AND NOT EXISTS (SELECT 1 FROM employees WHERE NEW.holder_type = 'employee' AND id = NEW.holder_id)
           AND NOT EXISTS (SELECT 1 FROM locations WHERE NEW.holder_type = 'location' AND id = NEW.holder_id);
@@ -62,7 +62,7 @@ TRIGGERS = (
     BEFORE DELETE ON employees
     WHEN EXISTS (SELECT 1 FROM assets WHERE holder_type = 'employee' AND holder_id = OLD.id)
     BEGIN
-        SELECT RAISE(ABORT, '{TriggerError.EMPLOYEE_HAS_ASSETS.text}');
+        SELECT RAISE(ABORT, '{DBError.EMPLOYEE_HAS_ASSETS.value}');
     END
     """,
     f"""
@@ -70,7 +70,7 @@ TRIGGERS = (
     BEFORE DELETE ON locations
     WHEN EXISTS (SELECT 1 FROM assets WHERE holder_type = 'location' AND holder_id = OLD.id)
     BEGIN
-        SELECT RAISE(ABORT, '{TriggerError.LOCATION_HAS_ASSETS.text}');
+        SELECT RAISE(ABORT, '{DBError.LOCATION_HAS_ASSETS.value}');
     END
     """,
 )

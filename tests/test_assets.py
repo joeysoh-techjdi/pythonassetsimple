@@ -2,7 +2,8 @@
 
 from sqlalchemy import select, text
 
-from models import Asset, db, engine
+from database import db, engine
+from models import Asset
 
 
 def post_asset(client, **overrides):
