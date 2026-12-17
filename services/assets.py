@@ -8,7 +8,7 @@ from sqlalchemy.orm import selectinload
 from sqlalchemy.orm.exc import StaleDataError
 
 from brands import ranked_brands
-from database import DBError, db
+from database import DBError, db, get_error
 from models import HOLDERS, Asset, Category, Employee, Location
 from schemas import AssetForm
 from services.errors import Conflict, Invalid, NotFound, validate
@@ -145,10 +145,10 @@ def _save(asset, values):
         # Someone can delete the category or the holder between the checks
         # above and this commit. The database then refuses the asset, and the
         # user gets the same 422 as from the checks.
-        error = DBError.get_error(exc)
+        error = get_error(exc)  # SQLite and PostgreSQL report it differently
         if error == DBError.FOREIGN_KEY:  # assets.category_id
             raise Invalid({"category_id": [f"Category {data.category_id} does not exist"]}) from None
-        if error == DBError.HOLDER_MISSING:  # a trigger from init_db.py
+        if error == DBError.HOLDER_MISSING:  # a trigger (database/sqlite.py, pg.py)
             raise Invalid(
                 {"holder": [f"{data.holder_type.title()} {data.holder_id} does not exist"]}
             ) from None

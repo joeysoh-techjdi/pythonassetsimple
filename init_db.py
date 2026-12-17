@@ -1,88 +1,35 @@
 """Create the database: run `python init_db.py` once, before `flask run`.
 
 Creates the tables and the triggers, and gives a new database the default
-categories. Safe to run again: tables and triggers that exist are kept as they
-are, so a changed trigger reaches only a new database. To start from an empty
-database, delete assets.sqlite and run this again.
+categories. DATABASE_URL (config.py) says which database: SQLite or
+PostgreSQL. The SQL that differs between them, such as the triggers, is in
+database/sqlite.py and database/pg.py.
+
+Safe to run again: tables that exist are kept as they are. SQLite keeps its
+triggers too, so a changed trigger reaches only a new SQLite database;
+PostgreSQL replaces them. To start from an empty SQLite database, delete
+assets.sqlite and run this again.
 """
 
 from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 
-from database import DATABASE, DBError, engine
+from database import BACKEND, BEFORE_TABLES, TRIGGERS, engine
 from models import Base, Category
 
 DEFAULT_CATEGORIES = ("Laptop", "Desktop", "Monitor", "Phone", "Printer")
-
-# An asset's holder_id points to employees or to locations, depending on
-# holder_type. Both are NULL when the asset has no holder; only one of them
-# NULL counts as a holder that does not exist. A foreign key can point to only
-# one table, so these triggers do its job. A trigger runs inside the INSERT, UPDATE or DELETE that fires it, and
-# SQLite lets only one connection write at a time. So no other request can add
-# or delete a row between the trigger's check and the write.
-#
-# RAISE(ABORT, ...) cancels the statement, and SQLAlchemy raises IntegrityError
-# with the message. services/assets.py compares it with DBError
-# (database.py).
-#
-# The two holder_valid triggers make two checks, in the order written:
-# 1. holder_type must be 'employee', 'location' or NULL. (NULL NOT IN (...) is
-#    NULL, not true, so NULL passes.)
-# 2. The holder must exist.
-# A bad holder_type also fails check 2, so check 2 must come second to give the
-# real reason. Both checks are in one trigger because SQLite does not promise
-# an order for two triggers on the same event.
-TRIGGERS = (
-    f"""
-    CREATE TRIGGER IF NOT EXISTS asset_insert_holder_valid
-    BEFORE INSERT ON assets
-    BEGIN
-        SELECT RAISE(ABORT, '{DBError.BAD_HOLDER_TYPE.value}')
-        WHERE NEW.holder_type NOT IN ('employee', 'location');
-        SELECT RAISE(ABORT, '{DBError.HOLDER_MISSING.value}')
-        WHERE (NEW.holder_type IS NOT NULL OR NEW.holder_id IS NOT NULL)
-          AND NOT EXISTS (SELECT 1 FROM employees WHERE NEW.holder_type = 'employee' AND id = NEW.holder_id)
-          AND NOT EXISTS (SELECT 1 FROM locations WHERE NEW.holder_type = 'location' AND id = NEW.holder_id);
-    END
-    """,
-    f"""
-    CREATE TRIGGER IF NOT EXISTS asset_update_holder_valid
-    BEFORE UPDATE OF holder_type, holder_id ON assets
-    BEGIN
-        SELECT RAISE(ABORT, '{DBError.BAD_HOLDER_TYPE.value}')
-        WHERE NEW.holder_type NOT IN ('employee', 'location');
-        SELECT RAISE(ABORT, '{DBError.HOLDER_MISSING.value}')
-        WHERE (NEW.holder_type IS NOT NULL OR NEW.holder_id IS NOT NULL)
-          AND NOT EXISTS (SELECT 1 FROM employees WHERE NEW.holder_type = 'employee' AND id = NEW.holder_id)
-          AND NOT EXISTS (SELECT 1 FROM locations WHERE NEW.holder_type = 'location' AND id = NEW.holder_id);
-    END
-    """,
-    f"""
-    CREATE TRIGGER IF NOT EXISTS employee_delete_unused
-    BEFORE DELETE ON employees
-    WHEN EXISTS (SELECT 1 FROM assets WHERE holder_type = 'employee' AND holder_id = OLD.id)
-    BEGIN
-        SELECT RAISE(ABORT, '{DBError.EMPLOYEE_HAS_ASSETS.value}');
-    END
-    """,
-    f"""
-    CREATE TRIGGER IF NOT EXISTS location_delete_unused
-    BEFORE DELETE ON locations
-    WHEN EXISTS (SELECT 1 FROM assets WHERE holder_type = 'location' AND holder_id = OLD.id)
-    BEGIN
-        SELECT RAISE(ABORT, '{DBError.LOCATION_HAS_ASSETS.value}');
-    END
-    """,
-)
 
 
 def init_db():
     """Create the tables and triggers. A new database also gets the default categories."""
     is_new = not inspect(engine).has_table(Category.__tablename__)
+    with engine.begin() as connection:
+        for sql in BEFORE_TABLES:  # what the tables need, such as a collation
+            connection.execute(text(sql))
     Base.metadata.create_all(engine)
     with engine.begin() as connection:
-        for trigger in TRIGGERS:
-            connection.execute(text(trigger))
+        for sql in TRIGGERS:
+            connection.execute(text(sql))
     if is_new:
         with Session(engine) as session:
             session.add_all([Category(name=name) for name in DEFAULT_CATEGORIES])
@@ -91,7 +38,11 @@ def init_db():
 
 
 if __name__ == "__main__":
-    if init_db():
-        print(f"Created the database at {DATABASE}.")
+    if BACKEND == "sqlite":
+        where = engine.url.database  # the file path, without URL escapes such as %5C
     else:
-        print(f"The database at {DATABASE} already exists. Added any missing tables and triggers.")
+        where = engine.url.render_as_string(hide_password=True)  # *** for the password
+    if init_db():
+        print(f"Created the database at {where}.")
+    else:
+        print(f"The database at {where} already exists. Added any missing tables and triggers.")

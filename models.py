@@ -1,9 +1,9 @@
-"""The tables (SQLAlchemy ORM). The engine and the session are in database.py.
+"""The tables (SQLAlchemy ORM). The engine and the session are in database/.
 
 An asset can be held by a location, be on loan to an employee, or have no
 holder. That is stored as two columns: holder_type ("location" or "employee")
 and holder_id, both NULL when there is no holder. A foreign key can point to
-only one table, so triggers in init_db.py check holder_id instead.
+only one table, so triggers (database/sqlite.py, pg.py) check holder_id instead.
 """
 
 from sqlalchemy import Column, ForeignKey, Integer, String
@@ -15,6 +15,7 @@ class Base(DeclarativeBase):
 
 
 # NOCASE: "laptop" and "Laptop" count as the same name, and sort together.
+# SQLite has this collation built in; database/pg.py makes one for PostgreSQL.
 
 
 class Category(Base):

@@ -1,7 +1,7 @@
 [project]
 name = "assetapp-simple"
 version = "0.1.0"
-description = "Minimal asset management app: Flask, SQLAlchemy, Pydantic and SQLite"
+description = "Minimal asset management app: Flask, SQLAlchemy, Pydantic, SQLite or PostgreSQL"
 readme = "README.md"
 requires-python = ">=3.11"  # sqlite3 error codes on IntegrityError
 dependencies = [
@@ -9,6 +9,7 @@ dependencies = [
     "flask>=3.1",
     "httpx>=0.29.0",
     "mcp>=2.3.0",
+    "psycopg[binary]>=3.3.10",
     "pydantic>=2.12",
     "python-dotenv>=1.2.4",
     "sqlalchemy>=2.0",

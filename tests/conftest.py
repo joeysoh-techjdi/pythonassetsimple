@@ -1,8 +1,14 @@
 import os
 import tempfile
+from pathlib import Path
 
-# database.py builds its engine from DATABASE on import, so set it first.
-os.environ["DATABASE"] = os.path.join(tempfile.mkdtemp(), "test.sqlite")
+# database/ builds its engine from DATABASE_URL on import, so set it first.
+# The tests drop every table, so they never use the DATABASE_URL in .env: a
+# new SQLite file each run, or TEST_DATABASE_URL to test on PostgreSQL, such as
+# postgresql://postgres:secret@localhost/assets_test (an empty database).
+os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL") or (
+    "sqlite:///" + Path(tempfile.mkdtemp(), "test.sqlite").as_posix()
+)
 
 import pytest  # noqa: E402
 
@@ -14,7 +20,7 @@ from models import Base, Employee, Location  # noqa: E402
 
 @pytest.fixture
 def fresh_db():
-    Base.metadata.drop_all(engine)  # dropping assets drops its triggers too
+    Base.metadata.drop_all(engine)  # dropping a table drops its triggers too
     init_db()  # tables, triggers and the default categories
 
 

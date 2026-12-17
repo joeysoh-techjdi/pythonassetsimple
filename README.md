@@ -1,7 +1,7 @@
 # Asset Management (simple)
 
 A minimal CRUD app for tracking company assets, built with Flask, SQLAlchemy,
-Pydantic and SQLite. It is a cut-down version of
+Pydantic and SQLite or PostgreSQL. It is a cut-down version of
 [pythonasset](https://github.com/joeysoh-techjdi/pythonasset), with the same
 web pages and brand autocomplete.
 
@@ -43,7 +43,31 @@ triggers and 5 default categories. Run it before anything else. Running it
 again is safe: it keeps the data you have, and adds any missing tables and
 triggers. To start again from an empty database, delete
 `assets.sqlite` and run `init_db.py` again. To keep the database somewhere
-else, set `DATABASE` in `.env` to a file path.
+else, or to use PostgreSQL, set `DATABASE_URL` in `.env` (see below).
+
+### SQLite or PostgreSQL
+
+`DATABASE_URL` says which database to use. Its start, the scheme, picks it,
+so there is no second setting to keep in step with it:
+
+```
+DATABASE_URL=sqlite:///assets.sqlite                      the default: a file
+DATABASE_URL=postgresql://user:password@localhost/assets  a PostgreSQL server
+```
+
+For PostgreSQL, create an empty database first (`createdb assets`), then run
+`init_db.py`. It needs PostgreSQL 14 or later with ICU, which the usual
+installers and hosted servers have. The `database/` folder holds the code
+that differs: `sqlite.py` and `pg.py` each have the engine, the triggers and
+the error codes, and `__init__.py` imports the one the URL names.
+
+The tests always use a new SQLite file, never `DATABASE_URL`, because they
+delete every table. To run them on PostgreSQL, set `TEST_DATABASE_URL` to an
+empty database that you can lose:
+
+```
+TEST_DATABASE_URL=postgresql://postgres:secret@localhost/assets_test uv run pytest
+```
 
 ## Settings
 
@@ -53,7 +77,7 @@ set wins over `.env`. Git ignores `.env`, so `.env.example` is the copy to share
 
 | Variable        | What it is                                             | If it is not set            |
 |-----------------|--------------------------------------------------------|-----------------------------|
-| `DATABASE`      | the SQLite file: a path from this folder, or a full path | `assets.sqlite`           |
+| `DATABASE_URL`  | the database: `sqlite:///` and a file path, or `postgresql://...` | `sqlite:///assets.sqlite` |
 | `ASSET_API_URL` | where `mcp_server.py` finds the API when Claude Desktop runs it | `http://127.0.0.1:5000/api` |
 | `PUBLIC_HOST`   | the site's public host name, without `https://`, for `asgi.py` | `127.0.0.1`         |
 
@@ -71,9 +95,12 @@ On a host such as Render, use these settings:
 - Environment variable `PUBLIC_HOST`: the site's host name, such as
   `my-assets.onrender.com`. If it is missing or wrong, the pages work but `/mcp`
   answers "Invalid Host header" (status 421).
-- Environment variable `DATABASE`: a file on a disk that the host keeps, such as
-  `/var/data/assets.sqlite`. Many hosts, Render included, delete other files at
-  each deploy or restart, and the data goes with them.
+- Environment variable `DATABASE_URL`: either the host's PostgreSQL database
+  (hosts give its URL, often as `postgres://...`, which `config.py` accepts),
+  or a SQLite file on a disk that the host keeps, such as
+  `sqlite:////var/data/assets.sqlite` (four slashes for a full path). Many
+  hosts, Render included, delete other files at each deploy or restart, and a
+  SQLite file there goes with them.
 
 The host sets `PORT` itself. Connect an MCP client to
 `https://<PUBLIC_HOST>/mcp`.
@@ -95,7 +122,7 @@ browser ──GET /admin/employees──▶ web/        sends the HTML shell (pa
    │
    └──fetch /api/lists/employees─▶ api/       reads the request (API)
                                      └─▶ services/   the rules (services)
-                                           └─▶ models.py, database.py   the tables, the session (data)
+                                           └─▶ models.py, database/     the tables, the session (data)
 ```
 
 ## Pages
@@ -183,7 +210,7 @@ does. It goes through HTTP instead, for these reasons:
 - **Same behaviour as the pages.** Optimistic locking, the 404, 409 and 422
   errors, and the error texts are exactly what a user sees in the browser.
   This makes it a good way to learn the API: Claude is just another client.
-- **One process owns the database.** Only the Flask app opens `assets.sqlite`. Two
+- **One process owns the database.** Only the Flask app opens the database. Two
   processes writing the same SQLite file work, but each holds its own
   session and can wait on the other's locks.
 - **It can move.** Set `ASSET_API_URL`, and the same MCP server works with
@@ -210,7 +237,9 @@ asgi.py         for a web host: the Flask app and the MCP server in one process
 config.py       the settings, from environment variables and .env
 .env.example    the settings to copy to .env
 models.py       the tables, as SQLAlchemy classes
-database.py     SQLAlchemy engine and session, and the SQLite errors the app looks for
+database/       the engine and the session, for SQLite or PostgreSQL:
+                __init__.py picks sqlite.py or pg.py from DATABASE_URL; each has
+                the engine, the triggers and the error codes; errors.py has DBError
 services/       the rules: assets.py, lists.py, errors.py (no Flask)
 api/            the JSON API at /api
 web/            the page routes: each sends an HTML shell
@@ -235,7 +264,7 @@ CLAUDE.md       instructions for Claude Code, such as keeping changes.md
 - The pages need JavaScript: Alpine.js gets all their data from the API.
 - Rows are deleted for real. pythonasset only marks them as deleted.
 - Each save reads the rows it depends on, then writes. If another request
-  changes those rows in between, a foreign key or a SQLite trigger refuses
+  changes those rows in between, a foreign key or a trigger refuses
   the write, and the user sees an error. pythonasset does the check and the
   write in one SQL statement.
 - Optimistic locking uses SQLAlchemy's built-in version counter

@@ -48,18 +48,20 @@ mindmap
       web blueprint returns HTML pages
         render_template, redirect, url_for, abort
       teardown_appcontext removes the session
-    SQLAlchemy in database.py, models.py and services
-      engine and scoped_session in database.py
+    SQLAlchemy in database/, models.py and services
+      engine and scoped_session in database/
       DeclarativeBase and Column
       ForeignKey and relationship
       select, scalars and get
       add, delete, commit and rollback
       version_id_col
       IntegrityError and StaleDataError
-      create_all and the triggers in init_db.py
-    SQLite errors in database.py
-      DBError names the sqlite3 codes, such as UNIQUE
-      DBError also holds the text of each trigger error
+      create_all in init_db.py
+      make_url reads DATABASE_URL in config.py
+    SQLite or PostgreSQL in database/
+      the URL's scheme picks sqlite.py or pg.py
+      each has the engine, the triggers and get_error
+      DBError names the errors the same way for both
     Pydantic in schemas.py
       BaseModel
       Annotated and StringConstraints
@@ -86,7 +88,8 @@ mindmap
 One Flask process serves three things: the HTML pages, the static files, and
 a JSON API under `/api`. The pages arrive with no data in them. Alpine.js
 components on each page call the API with `fetch` and draw what it returns.
-Everything is kept in one SQLite file. Two terminal commands work on the
+Everything is kept in one database: a SQLite file, or a PostgreSQL server
+when `DATABASE_URL` names one (see [section 7](#7-data-model)). Two terminal commands work on the
 database without the web server. Claude Desktop reaches the same API
 through `mcp_server.py`, which it starts as a child process.
 
@@ -112,9 +115,9 @@ flowchart LR
         PYD["Pydantic models<br/>schemas.py"]
         JINJA["Jinja templates<br/>templates/"]
         STATIC["Static files<br/>static/"]
-        ORM["SQLAlchemy session and models<br/>database.py, models.py"]
+        ORM["SQLAlchemy session and models<br/>database/, models.py"]
     end
-    DB[("SQLite file<br/>assets.sqlite")]
+    DB[("SQLite file assets.sqlite<br/>or PostgreSQL")]
     CLAUDE["Claude Desktop"]
     MCP["mcp_server.py<br/>MCP tools"]
 
@@ -154,8 +157,9 @@ The code is split into four layers. Each layer calls only the one below it.
   means. Services take plain values and return plain dicts. They do not
   import Flask, so you could call them from a script or a test without a web
   server.
-- **Data**: `models.py` holds the SQLAlchemy tables. `database.py` holds the
-  engine and the session, and names the SQLite errors the app looks for.
+- **Data**: `models.py` holds the SQLAlchemy tables. `database/` holds the
+  engine and the session, for SQLite or PostgreSQL, and names the database
+  errors the app looks for.
 
 ```mermaid
 flowchart TB
@@ -176,7 +180,7 @@ flowchart TB
         SCH["schemas.py<br/>Pydantic"]
     end
     subgraph Data["Data: the tables"]
-        MOD["models.py, database.py<br/>SQLAlchemy"]
+        MOD["models.py, database/<br/>SQLAlchemy"]
     end
     DB[("assets.sqlite")]
 
@@ -237,9 +241,12 @@ section 3.
 | File | Layer | What it does | Main names |
 | --- | --- | --- | --- |
 | `app.py` | | Creates the Flask app, registers the `api` and `web` blueprints, and throws away each request's database session when the request ends. `flask run` finds the `app` object here. | `create_app()`, `app` |
-| `config.py` | | The settings. Reads the environment variables, and the `.env` file if there is one. | `DATABASE`, `ASSET_API_URL`, `PUBLIC_HOST` |
+| `config.py` | | The settings. Reads the environment variables, and the `.env` file if there is one. | `DATABASE_URL`, `database_url()`, `ASSET_API_URL`, `PUBLIC_HOST` |
 | `asgi.py` | | For a web host: one app with the MCP server at `/mcp` and the Flask app at every other path. uvicorn runs it. | `app` |
-| `database.py` | Data | The SQLite engine and the per-request session `db`. Turns on foreign keys for each connection. Also names the SQLite errors the app looks for: each `DBError` is an SQLite error code or the text of a trigger's error, and `DBError.get_error()` finds the one an `IntegrityError` came from. `init_db.py` builds the triggers from `DBError`. | `engine`, `db`, `DBError` |
+| `database/__init__.py` | Data | Reads the scheme of `DATABASE_URL` and imports `sqlite.py` or `pg.py`, then makes the per-request session `db`. The rest of the app imports from here only. | `engine`, `db`, `get_error()`, `DBError`, `TRIGGERS`, `BEFORE_TABLES`, `BACKEND` |
+| `database/errors.py` | Data | The enum `DBError`: the errors the app looks for, the same for both databases. `FOREIGN_KEY` and `UNIQUE`, then the text each trigger raises. | `DBError`, `TRIGGER_ERRORS` |
+| `database/sqlite.py` | Data | The SQLite engine, which turns on foreign keys for each connection; the four triggers in SQLite's SQL; and `get_error()`, which turns an SQLite error code (or a trigger's text) into a `DBError`. | `engine`, `get_error()`, `TRIGGERS` |
+| `database/pg.py` | Data | The same names for PostgreSQL: the engine, the triggers as PL/pgSQL functions, `get_error()` from SQLSTATE codes, and the `NOCASE` collation that must exist before the tables (`BEFORE_TABLES`). | `engine`, `get_error()`, `TRIGGERS`, `BEFORE_TABLES` |
 | `models.py` | Data | The four tables as classes. Gives `Asset` its version counter for optimistic locking. | `Base`, `Category`, `Employee`, `Location`, `Asset`, `HOLDERS` |
 | `schemas.py` | Services | Pydantic models for the data the API receives. They check each field and convert it, such as `"3"` to `3`. | `AssetForm`, `CategoryForm`, `NameForm`, `ListQuery` |
 | `brands.py` | Services | The list of known brands, and the order the asset form suggests them in: most used first, then A to Z. | `BRANDS`, `ranked_brands()` |
@@ -257,13 +264,13 @@ section 3.
 
 | File | What it does | Main names |
 | --- | --- | --- |
-| `init_db.py` | Script, run once: creates the tables and the four triggers, and gives a new database the five default categories. Safe to run again. | `init_db()`, `TRIGGERS`, `DEFAULT_CATEGORIES` |
+| `init_db.py` | Script, run once: runs `BEFORE_TABLES`, creates the tables and the four triggers from `database/`, and gives a new database the five default categories. Safe to run again. | `init_db()`, `DEFAULT_CATEGORIES` |
 | `seed.py` | Script, optional: adds sample locations and employees, then random assets. | `add_sample_data()`, `add_missing()`, `employee_names()`, `LOCATIONS`, `FIRST_NAMES`, `LAST_NAMES`, `CATALOG` |
-| `tests/conftest.py` | Points the app at a temporary database before anything imports `database.py`, and gives each test a fresh database and a test client. | fixtures `fresh_db`, `client`, `holders` |
+| `tests/conftest.py` | Points the app at a temporary SQLite file (or `TEST_DATABASE_URL`) before anything imports `database/`, and gives each test a fresh database and a test client. | fixtures `fresh_db`, `client`, `holders` |
 | `tests/test_asgi.py` | Runs `asgi.py` with uvicorn on a real port. Tests the pages, the API, an MCP tool call, and the host name check. | fixture `site` and the `test_...` functions |
 | `tests/test_assets.py` | Tests the JSON API: add, edit, delete, sort and page, and each error status. Also checks that every page loads. | `post_asset()` and the `test_...` functions |
 | `tests/test_mcp_server.py` | Tests the MCP tools against the Flask app in the same process, through `httpx.WSGITransport`: add, edit and delete, a stale version, the API not running, and the tool hints. | fixture `api`, `call_tool()` and the `test_...` functions |
-| `tests/test_triggers.py` | Tests the SQLite triggers with plain SQL, without Flask. | `raises()`, `insert_asset()`, `set_holder()` and the `test_...` functions |
+| `tests/test_triggers.py` | Tests the triggers of whichever database the tests use, with plain SQL, without Flask. | `raises()`, `insert_asset()`, `set_holder()` and the `test_...` functions |
 
 ### Templates (the pages layer, on the server)
 
@@ -301,19 +308,22 @@ section 3.
 
 ## 5. Files and imports
 
-Each arrow points from a file to a file it imports. `database.py` imports only
+Each arrow points from a file to a file it imports. `database/` imports only
 `config.py`, and `models.py` imports nothing from this project, so every other
 file can use them. `schemas.py` does
 not import `models.py`: the Pydantic models and the SQLAlchemy models are
 separate, and `services/assets.py` copies values from one to the other.
 
-`database.py` also holds the enum `DBError`. It names the SQLite error codes
-the app looks for, and holds the text each trigger raises. The triggers in
-`init_db.py` are built from it, and `services/assets.py` compares an
-`IntegrityError` with it, so both use the same text.
+`database/` also holds the enum `DBError` (in `errors.py`). It names the
+errors the app looks for, and holds the text each trigger raises. The
+triggers in `sqlite.py` and `pg.py` are built from it, and
+`services/assets.py` compares the result of `get_error()` with it, so all of
+them use the same text. Inside `database/`, `__init__.py` imports `errors.py`
+and only one of `sqlite.py` or `pg.py`, so SQLite runs without the PostgreSQL
+driver ever being imported.
 
 `init_db.py` and `seed.py` are scripts that you run yourself, outside the web
-server. They use `database.py` and `models.py` directly, and the app does not import them. The
+server. They use `database/` and `models.py` directly, and the app does not import them. The
 tests in `tests/` (run with `pytest`) import `app.py` and `init_db.py`, and
 build a new database in a temporary file for each run.
 
@@ -334,7 +344,7 @@ flowchart TB
     SCHEMAS["schemas.py<br/>Pydantic models"]
     MODELS["models.py<br/>tables"]
     BRANDS["brands.py<br/>BRANDS, ranked_brands()"]
-    DATABASE["database.py<br/>engine, db, DBError"]
+    DATABASE["database/<br/>engine, db, DBError, get_error()<br/>from sqlite.py or pg.py"]
     CONFIG["config.py<br/>settings from .env"]
     MCP["mcp_server.py<br/>MCP tools"]
     ASGI["asgi.py<br/>Flask and MCP in one app"]
@@ -442,7 +452,9 @@ to, and both are NULL when there is no holder. When `holder_type` is set,
 `holder_id` must be the id of an existing row in that table: an employee id
 when it is `employee`, a location id when it is `location`. A foreign key can
 point to only one table, so the holder has none (dotted lines below). Four
-SQLite triggers from `init_db.py` do its job instead:
+triggers do its job instead. `database/sqlite.py` writes them in SQLite's SQL,
+`database/pg.py` as PostgreSQL functions, and `init_db.py` creates the ones
+for the database in use:
 
 | Trigger | Fires on | Refuses, with the `DBError` it raises |
 | --- | --- | --- |
@@ -451,19 +463,29 @@ SQLite triggers from `init_db.py` do its job instead:
 | `employee_delete_unused` | DELETE from employees | an employee who still has assets (`EMPLOYEE_HAS_ASSETS`) |
 | `location_delete_unused` | DELETE from locations | a location that still has assets (`LOCATION_HAS_ASSETS`) |
 
-Every trigger error reaches Python with the same SQLite code,
-`DBError.TRIGGER`, so `DBError.get_error()` compares the text to tell them
-apart. A trigger that already exists is kept by `init_db.py`, so a changed
-text reaches only a new database. An older database keeps raising the old
-text, which no `DBError` matches: delete `assets.sqlite` and run `init_db.py`
-again.
+Every trigger error reaches Python with the same code: SQLite's
+`SQLITE_CONSTRAINT_TRIGGER`, or `23000` in PostgreSQL, which the PostgreSQL
+triggers set with `RAISE EXCEPTION ... USING ERRCODE`. So `get_error()`
+compares the text to tell them apart. SQLite keeps a trigger that already
+exists, so a changed text reaches only a new SQLite database. An older one
+keeps raising the old text, which no `DBError` matches: delete
+`assets.sqlite` and run `init_db.py` again. PostgreSQL uses `CREATE OR
+REPLACE`, so running `init_db.py` again updates its triggers.
+
+SQLite lets one connection write at a time, so nothing can change between a
+trigger's check and the write. PostgreSQL lets many write at once, so its
+holder check locks the holder's row with `FOR KEY SHARE`, as a foreign key
+does: a delete of that employee or location waits until the asset is saved,
+and then its own trigger sees the asset and refuses.
 
 The services also check first, in `_save()` in `services/assets.py` and
 `assets_using()` in `services/lists.py`, to give a clear message. The foreign
 key and the triggers catch what changes between the check and the commit.
 
 Names marked NOCASE ignore case: "laptop" and "Laptop" count as the same name,
-and sort together.
+and sort together. SQLite has the `NOCASE` collation built in. PostgreSQL has
+none, so `database/pg.py` creates one with the same name before the tables:
+an ICU collation that ignores case (`deterministic = false`).
 
 ```mermaid
 erDiagram
@@ -939,8 +961,9 @@ the checks in this order and stops at the first one that fails, by raising a
 `ServiceError`. The form keeps what the user typed, since nothing reloads the
 page. The database also refuses a duplicate serial number, and a category or
 holder that someone deleted after the `db.get()` check, so `commit()` can
-fail too. `DBError.get_error()` says what failed: it looks up the SQLite error
-code (`exc.orig.sqlite_errorcode`), or the text if a trigger raised it. A missing
+fail too. `get_error()` from `database/` says what failed: it looks up the
+error code (`exc.orig.sqlite_errorcode` in SQLite, `exc.orig.sqlstate` in
+PostgreSQL), or the text if a trigger raised it. A missing
 category or holder gives the same 422 whether the check or the database found
 it, so the user cannot tell the two apart. Any other
 `IntegrityError`, such as `BAD_HOLDER_TYPE`, is raised again, so it
@@ -1239,7 +1262,7 @@ stateDiagram-v2
 
 `seed.py` is a script that you run yourself, like `init_db.py`. The web
 server is not involved: the script uses the SQLAlchemy session from
-`database.py` directly, not the services. Its `if __name__ == "__main__":`
+`database/` directly, not the services. Its `if __name__ == "__main__":`
 block reads the options with `argparse`, then calls `add_sample_data()`.
 Running it again adds more assets, but no duplicate locations or employees:
 the employee names come from a shuffle with a fixed seed, so they are the same
@@ -1626,7 +1649,7 @@ flowchart LR
         WRAP["a2wsgi<br/>WSGIMiddleware"]
         FLASK["Flask app<br/>web/ and api/"]
     end
-    DB[("SQLite file")]
+    DB[("SQLite file or PostgreSQL")]
 
     BROWSER -- "/, /assets/new, /api/..." --> ROUTER
     AGENT -- "/mcp" --> ROUTER

@@ -1,4 +1,4 @@
-"""The SQLite triggers from init_db.py, tested with plain SQL and no Flask.
+"""The triggers (database/sqlite.py or pg.py), tested with plain SQL and no Flask.
 
 Category 1 comes from the default categories; the holders fixture adds
 employee 1 (Ann) and location 1 (HQ).
@@ -10,16 +10,18 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
-from database import DBError, engine
+from database import BACKEND, TRIGGERS, DBError, engine, get_error
 
 
 @contextmanager
 def raises(error):
-    """Expect exactly this trigger error: the trigger code, and the whole text."""
+    """Expect exactly this trigger error: the trigger code, and the whole text.
+
+    get_error() returns a trigger's DBError only for the trigger code.
+    """
     with pytest.raises(IntegrityError) as info:
         yield
-    assert info.value.orig.sqlite_errorcode == DBError.TRIGGER.value
-    assert DBError.get_error(info.value) is error
+    assert get_error(info.value) is error
 
 
 def run(sql, **params):
@@ -102,12 +104,14 @@ def test_update_to_bad_holder(holders, holder_type, holder_id, message):
 
 def test_update_of_other_columns_does_not_fire(holders):
     # The trigger is "UPDATE OF holder_type, holder_id" only. Slip a bad holder
-    # in with the trigger dropped, then check a brand change still saves.
-    run("DROP TRIGGER asset_update_holder_valid")
+    # in with the trigger dropped, put the trigger back, then check a brand
+    # change still saves: the trigger would refuse employee 99 if it ran.
+    on_table = " ON assets" if BACKEND == "postgresql" else ""  # PostgreSQL names the table
+    run(f"DROP TRIGGER asset_update_holder_valid{on_table}")
     insert_asset("employee", 1)
     set_holder("employee", 99)
-    run(f"CREATE TRIGGER asset_update_holder_valid BEFORE UPDATE OF holder_type, holder_id "
-        f"ON assets BEGIN SELECT RAISE(ABORT, '{DBError.HOLDER_MISSING.value}'); END")
+    for sql in TRIGGERS:  # the ones that exist are kept or replaced
+        run(sql)
     run("UPDATE assets SET brand = 'HP' WHERE id = 1")
     assert run("SELECT brand FROM assets").scalar() == "HP"
 

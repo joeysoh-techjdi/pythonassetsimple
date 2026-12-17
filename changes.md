@@ -17,6 +17,7 @@ Each link goes to the changes made after that commit, oldest first.
 - [297e96e moved engine and session to database.py, one DBError enum for sqlite error codes and trigger texts](#297e96e)
 - [0dc4392 added mermaid section on MCP start, handshake, discovery and calls, documented the 10-second timeout](#0dc4392)
 - [2f9f353 added asgi.py to serve Flask and the MCP server in one process on a web host, moved settings to config.py and .env](#2f9f353)
+- [08d9c27 seed adds 1000 employees and 10000 assets with a bulk insert, 20 locations, --employees option](#08d9c27)
 
 <a id="fd4054e"></a>
 
@@ -1114,4 +1115,264 @@ with a realistic volume.
 +    )
 -    parser.add_argument("--assets", type=int, default=100, help="how many assets (default 100)")
 +    parser.add_argument("--assets", type=int, default=10000, help="how many assets (default 10000)")
+```
+
+<a id="08d9c27"></a>
+
+## 08d9c27 seed adds 1000 employees and 10000 assets with a bulk insert, 20 locations, --employees option
+
+### database/ package: SQLite or PostgreSQL, picked from DATABASE_URL
+
+**Files:** `database.py` (now `database/sqlite.py`), `database/__init__.py`, `database/errors.py`, `database/pg.py`, `init_db.py`, `services/assets.py`, `pyproject.toml`, `uv.lock`
+
+**Why:** the app should run on PostgreSQL as well as SQLite. The user asked
+for a `database/` folder, with `database.py` renamed to `sqlite.py` and a new
+`pg.py`, and asked whether a separate database-type setting was needed. It is
+not: the URL's scheme (`sqlite://` or `postgresql://`) already says which
+database, SQLAlchemy reads it with `make_url().get_backend_name()`, and web
+hosts give one `DATABASE_URL` only. A second setting could disagree with the
+URL.
+
+**How:** everything that differs between the two databases moved into one
+module per database, and both modules give the same names: `engine`,
+`get_error()`, `BEFORE_TABLES` and `TRIGGERS`.
+
+- `database/__init__.py` reads the backend name from `DATABASE_URL` and
+  imports only that module, so SQLite never imports psycopg. It makes the
+  `scoped_session` `db` once, for whichever engine it got. The rest of the
+  app still imports from `database`, so it does not know which database it
+  has. Any other scheme raises a clear `RuntimeError`.
+- `database/errors.py` holds `DBError`, now the same for both databases:
+  `FOREIGN_KEY` and `UNIQUE` are plain names, and the four trigger texts are
+  the values the triggers raise. `TRIGGER_ERRORS` maps a text back to its
+  member. The old `DBError.TRIGGER` member and `DBError.get_error()` are gone:
+  the code numbers differ per database, so each module maps its own codes.
+- `database/sqlite.py` is the old `database.py`: the engine with
+  `PRAGMA foreign_keys = ON`, and `get_error()` reading
+  `exc.orig.sqlite_errorcode`. The SQLite triggers moved here from
+  `init_db.py`, because their SQL is SQLite's own.
+- `database/pg.py` is new:
+  - `get_error()` reads PostgreSQL's SQLSTATE code `exc.orig.sqlstate`
+    (`23503` foreign key, `23505` unique). For a trigger's error it reads
+    `exc.orig.diag.message_primary`, the text without the CONTEXT line that
+    `str()` adds.
+  - The triggers are PL/pgSQL functions that `CREATE TRIGGER ... EXECUTE
+    FUNCTION` runs for each row. They raise with `USING ERRCODE = '23000'`.
+    A class-23 code makes psycopg raise `IntegrityError`, which
+    `services/assets.py` catches. The default code, `P0001`, would give
+    `InternalError`.
+  - PostgreSQL lets many connections write at once, unlike SQLite. So the
+    holder check locks the holder's row with `FOR KEY SHARE`, as a foreign
+    key does. A concurrent `DELETE` of that employee or location then waits,
+    and afterwards its own trigger sees the new asset.
+  - `CREATE OR REPLACE` updates the functions and triggers each time
+    `init_db.py` runs.
+  - `BEFORE_TABLES` creates a collation named `"NOCASE"`, which `models.py`
+    asks for and only SQLite has built in. It is an ICU collation that
+    ignores case (`und-u-ks-level2`, `deterministic = false`), so `UNIQUE`
+    and `ORDER BY` treat "SN1" and "sn1" as SQLite's NOCASE does.
+    `models.py` is unchanged.
+  - Needs PostgreSQL 14+ with ICU.
+- `init_db.py` keeps only the order of the steps: `BEFORE_TABLES`, then
+  `create_all()`, then `TRIGGERS`, all from `database`. It prints the file
+  path for SQLite, and the URL with the password hidden for PostgreSQL.
+- `services/assets.py` calls `get_error(exc)` instead of
+  `DBError.get_error(exc)`.
+- Added `psycopg[binary]` (psycopg 3) with `uv add`.
+
+```diff
++# database/__init__.py
++BACKEND = DATABASE_URL.get_backend_name()
++if BACKEND == "sqlite":
++    from database.sqlite import BEFORE_TABLES, TRIGGERS, engine, get_error
++elif BACKEND == "postgresql":
++    from database.pg import BEFORE_TABLES, TRIGGERS, engine, get_error
++else:
++    raise RuntimeError(f"DATABASE_URL: use sqlite:// or postgresql://, not {BACKEND}://")
++db = scoped_session(sessionmaker(bind=engine))
+
++# database/errors.py
++class DBError(Enum):
++    FOREIGN_KEY = "foreign key"
++    UNIQUE = "unique"
++    BAD_HOLDER_TYPE = "asset holder_type must be employee or location"
++    HOLDER_MISSING = "asset holder does not exist"
++    EMPLOYEE_HAS_ASSETS = "employee still has assets"
++    LOCATION_HAS_ASSETS = "location still has assets"
+
+ # database/sqlite.py (was database.py)
+-engine = create_engine(f"sqlite:///{DATABASE}")
++engine = create_engine(DATABASE_URL)
++CODES = {
++    sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY: DBError.FOREIGN_KEY,
++    sqlite3.SQLITE_CONSTRAINT_UNIQUE: DBError.UNIQUE,
++}
++def get_error(exc):
++    code = exc.orig.sqlite_errorcode
++    if code == sqlite3.SQLITE_CONSTRAINT_TRIGGER:
++        return TRIGGER_ERRORS.get(str(exc.orig))
++    return CODES.get(code)
++BEFORE_TABLES = ()
++TRIGGERS = (...)  # moved unchanged from init_db.py
+
++# database/pg.py
++engine = create_engine(DATABASE_URL, pool_pre_ping=True)
++CODES = {"23503": DBError.FOREIGN_KEY, "23505": DBError.UNIQUE}
++TRIGGER_CODE = "23000"
++def get_error(exc):
++    code = exc.orig.sqlstate
++    if code == TRIGGER_CODE:
++        return TRIGGER_ERRORS.get(exc.orig.diag.message_primary)
++    return CODES.get(code)
++BEFORE_TABLES = ("""CREATE COLLATION IF NOT EXISTS "NOCASE"
++    (provider = icu, locale = 'und-u-ks-level2', deterministic = false)""",)
++    CREATE OR REPLACE FUNCTION asset_holder_valid() RETURNS trigger
++    LANGUAGE plpgsql AS $$
++    BEGIN
++        IF NEW.holder_type NOT IN ('employee', 'location') THEN
++            RAISE EXCEPTION '{BAD_HOLDER_TYPE}' USING ERRCODE = '23000';
++        END IF;
++        IF NEW.holder_type = 'employee' THEN
++            PERFORM 1 FROM employees WHERE id = NEW.holder_id FOR KEY SHARE;
++        ELSIF NEW.holder_type = 'location' THEN
++            PERFORM 1 FROM locations WHERE id = NEW.holder_id FOR KEY SHARE;
++        ELSE
++            PERFORM 1 WHERE NEW.holder_id IS NULL;
++        END IF;
++        IF NOT FOUND THEN
++            RAISE EXCEPTION '{HOLDER_MISSING}' USING ERRCODE = '23000';
++        END IF;
++        RETURN NEW;
++    END
++    $$
++    CREATE OR REPLACE TRIGGER asset_insert_holder_valid
++    BEFORE INSERT ON assets
++    FOR EACH ROW EXECUTE FUNCTION asset_holder_valid()
+
+ # init_db.py
+-from database import DATABASE, DBError, engine
++from database import BACKEND, BEFORE_TABLES, TRIGGERS, engine
+-TRIGGERS = (...)
+     is_new = not inspect(engine).has_table(Category.__tablename__)
++    with engine.begin() as connection:
++        for sql in BEFORE_TABLES:  # what the tables need, such as a collation
++            connection.execute(text(sql))
+     Base.metadata.create_all(engine)
+
+ # services/assets.py
+-from database import DBError, db
++from database import DBError, db, get_error
+-        error = DBError.get_error(exc)
++        error = get_error(exc)  # SQLite and PostgreSQL report it differently
+
+ # pyproject.toml
++    "psycopg[binary]>=3.3.10",
+```
+
+### DATABASE_URL replaces DATABASE
+
+**Files:** `config.py`, `.env.example`
+
+**Why:** `DATABASE` held a SQLite file path, which cannot name a PostgreSQL
+server. One URL can name either.
+
+**How:** `config.py` reads `DATABASE_URL` (default
+`sqlite:///assets.sqlite`) and turns it into a SQLAlchemy `URL` object with
+`make_url()`. `database_url()` then adjusts two things with `url.set()`:
+
+- A SQLite file path is joined to the project folder, as `DATABASE` was, so
+  a relative path does not depend on where the command runs.
+- `postgres://` and `postgresql://` get the driver `postgresql+psycopg`.
+  SQLAlchemy reads `postgresql` alone as psycopg2, and does not know
+  `postgres`, which many web hosts give.
+
+`create_engine()` takes the URL object directly. The local `.env` (which git
+ignores) was changed from `DATABASE=assets.sqlite` to
+`DATABASE_URL=sqlite:///assets.sqlite`.
+
+```diff
+ # config.py
+-DATABASE = str(ROOT / os.environ.get("DATABASE", "assets.sqlite"))
++def database_url(value):
++    url = make_url(value)
++    if url.drivername == "sqlite" and url.database:
++        url = url.set(database=str(ROOT / url.database))
++    elif url.drivername in ("postgres", "postgresql"):
++        url = url.set(drivername="postgresql+psycopg")
++    return url
++DATABASE_URL = database_url(os.environ.get("DATABASE_URL", "sqlite:///assets.sqlite"))
+
+ # .env.example
+-DATABASE=assets.sqlite
++DATABASE_URL=sqlite:///assets.sqlite
+```
+
+### Tests run on either database
+
+**Files:** `tests/conftest.py`, `tests/test_triggers.py`
+
+**Why:** the trigger tests read SQLite's error code and wrote an SQLite
+trigger by hand, so they could not run on PostgreSQL. The tests also must
+never use the `DATABASE_URL` from `.env`, because `fresh_db` drops every
+table.
+
+**How:** `conftest.py` sets `DATABASE_URL` before anything imports
+`database`. It uses `TEST_DATABASE_URL` if set, or else a new SQLite file.
+`load_dotenv()` never replaces a variable that is already set, so `.env`
+cannot win. `raises()` now checks only `get_error()`: that function returns a
+trigger's `DBError` only for the trigger code, so the code is still checked.
+The "UPDATE OF" test drops the trigger (`DROP TRIGGER ... ON assets` in
+PostgreSQL), then puts the real triggers back by running `TRIGGERS` again.
+If the trigger fired, it would refuse employee 99.
+
+All 53 tests pass on SQLite. On a scratch PostgreSQL 16 server, 51 pass. The
+2 that fail need the ICU collation, which that build lacks (it got a
+case-sensitive stand-in), so they could not be run there.
+
+```diff
+ # tests/conftest.py
+-os.environ["DATABASE"] = os.path.join(tempfile.mkdtemp(), "test.sqlite")
++os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL") or (
++    "sqlite:///" + Path(tempfile.mkdtemp(), "test.sqlite").as_posix()
++)
+
+ # tests/test_triggers.py
+-from database import DBError, engine
++from database import BACKEND, TRIGGERS, DBError, engine, get_error
+-    assert info.value.orig.sqlite_errorcode == DBError.TRIGGER.value
+-    assert DBError.get_error(info.value) is error
++    assert get_error(info.value) is error
+-    run("DROP TRIGGER asset_update_holder_valid")
++    on_table = " ON assets" if BACKEND == "postgresql" else ""  # PostgreSQL names the table
++    run(f"DROP TRIGGER asset_update_holder_valid{on_table}")
+-    run(f"CREATE TRIGGER asset_update_holder_valid BEFORE UPDATE OF holder_type, holder_id "
+-        f"ON assets BEGIN SELECT RAISE(ABORT, '{DBError.HOLDER_MISSING.value}'); END")
++    for sql in TRIGGERS:  # the ones that exist are kept or replaced
++        run(sql)
+```
+
+### Docs and docstrings for the database folder
+
+**Files:** `README.md`, `mermaid.md`, `app.py`, `models.py`
+
+**Why:** they named `database.py`, `DATABASE` and "one SQLite file".
+
+**How:**
+
+- The README has a new "SQLite or PostgreSQL" section: `DATABASE_URL`, how
+  to create the PostgreSQL database, and `TEST_DATABASE_URL`. The settings
+  table, the web host steps and the file list now cover both databases.
+- `mermaid.md` has a row for each file in `database/`. Its sections on
+  triggers, error codes, the `FOR KEY SHARE` lock and the NOCASE collation
+  now cover PostgreSQL. The import graph names `database/`.
+- In `app.py` and `models.py`, only comments and docstrings changed.
+
+```diff
+ # app.py
+-    models.py, database.py the tables and the session (SQLAlchemy), one SQLite file
++    models.py, database/   the tables and the session (SQLAlchemy), SQLite or PostgreSQL
+ # models.py
+-only one table, so triggers in init_db.py check holder_id instead.
++only one table, so triggers (database/sqlite.py, pg.py) check holder_id instead.
++# SQLite has this collation built in; database/pg.py makes one for PostgreSQL.
 ```
