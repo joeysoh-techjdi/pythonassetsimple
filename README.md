@@ -6,7 +6,8 @@ Pydantic and SQLite. It is a cut-down version of
 web pages and brand autocomplete.
 
 It is a learning project for getting familiar with Flask, SQLAlchemy and
-Pydantic, so it has no security features. Run it on your own computer only.
+Pydantic, so it has no security features. There is no login: if you put it on
+a web host, anyone who finds the address can read, change and delete the data.
 
 ## Run it
 
@@ -14,6 +15,7 @@ With [uv](https://docs.astral.sh/uv/):
 
 ```powershell
 uv sync
+copy .env.example .env          # once: your settings
 uv run python init_db.py        # once: creates the database
 uv run python seed.py           # optional: sample data (--assets 100 --random-seed N)
 uv run flask run --debug        # http://127.0.0.1:5000
@@ -22,7 +24,7 @@ uv run flask run --debug        # http://127.0.0.1:5000
 Or with pip:
 
 ```powershell
-pip install flask pydantic sqlalchemy
+pip install flask pydantic python-dotenv sqlalchemy
 python init_db.py
 python seed.py
 flask run --debug
@@ -30,6 +32,7 @@ flask run --debug
 
 ## Tests
 ```powershell
+uv run pytest tests/test_asgi.py
 uv run pytest tests/test_assets.py
 uv run pytest tests/test_mcp_server.py
 uv run pytest tests/test_triggers.py
@@ -40,7 +43,40 @@ triggers and 5 default categories. Run it before anything else. Running it
 again is safe: it keeps the data you have, and adds any missing tables and
 triggers. To start again from an empty database, delete
 `assets.sqlite` and run `init_db.py` again. To keep the database somewhere
-else, set the `DATABASE` environment variable to a file path.
+else, set `DATABASE` in `.env` to a file path.
+
+## Settings
+
+The settings are environment variables. `config.py` reads them, and takes them
+from a `.env` file in this folder if there is one. A variable that is already
+set wins over `.env`. Git ignores `.env`, so `.env.example` is the copy to share.
+
+| Variable        | What it is                                             | If it is not set            |
+|-----------------|--------------------------------------------------------|-----------------------------|
+| `DATABASE`      | the SQLite file: a path from this folder, or a full path | `assets.sqlite`           |
+| `ASSET_API_URL` | where `mcp_server.py` finds the API when Claude Desktop runs it | `http://127.0.0.1:5000/api` |
+| `PUBLIC_HOST`   | the site's public host name, without `https://`, for `asgi.py` | `127.0.0.1`         |
+
+## Put it on a web host
+
+`asgi.py` runs everything as one process: the Flask app at `/`, and the MCP
+server at `/mcp`. To try it on your own computer, run
+`uv run uvicorn asgi:app` and open http://127.0.0.1:8000.
+
+On a host such as Render, use these settings:
+
+- Build command: `uv sync --no-dev`
+- Start command:
+  `uv run --no-dev python init_db.py && uv run --no-dev uvicorn asgi:app --host 0.0.0.0 --port $PORT`
+- Environment variable `PUBLIC_HOST`: the site's host name, such as
+  `my-assets.onrender.com`. If it is missing or wrong, the pages work but `/mcp`
+  answers "Invalid Host header" (status 421).
+- Environment variable `DATABASE`: a file on a disk that the host keeps, such as
+  `/var/data/assets.sqlite`. Many hosts, Render included, delete other files at
+  each deploy or restart, and the data goes with them.
+
+The host sets `PORT` itself. Connect an MCP client to
+`https://<PUBLIC_HOST>/mcp`.
 
 ## How it is built
 
@@ -128,8 +164,7 @@ then quit Claude Desktop from the tray icon and open it again:
   Desktop from the Microsoft Store keeps it in
   `%LOCALAPPDATA%\Claude-Data\<package name>\claude_desktop_config.json`
   instead. Settings > Developer > Edit Config opens the right one.
-- To use an API at another address, add
-  `"env": {"ASSET_API_URL": "http://127.0.0.1:5000/api"}`.
+- To use an API at another address, set `ASSET_API_URL` in `.env`.
 
 The tools: `list_assets`, `get_asset`, `asset_options`, `create_asset`,
 `update_asset`, `delete_asset`, and `list_items`, `get_item`, `add_item`,
@@ -148,7 +183,7 @@ does. It goes through HTTP instead, for these reasons:
 - **Same behaviour as the pages.** Optimistic locking, the 404, 409 and 422
   errors, and the error texts are exactly what a user sees in the browser.
   This makes it a good way to learn the API: Claude is just another client.
-- **One process owns the database.** Only Flask opens `assets.sqlite`. Two
+- **One process owns the database.** Only the Flask app opens `assets.sqlite`. Two
   processes writing the same SQLite file work, but each holds its own
   session and can wait on the other's locks.
 - **It can move.** Set `ASSET_API_URL`, and the same MCP server works with
@@ -171,6 +206,9 @@ services' rules, and is the one choice to avoid.
 
 ```
 app.py          creates the Flask app and registers the two blueprints
+asgi.py         for a web host: the Flask app and the MCP server in one process
+config.py       the settings, from environment variables and .env
+.env.example    the settings to copy to .env
 models.py       the tables, as SQLAlchemy classes
 database.py     SQLAlchemy engine and session, and the SQLite errors the app looks for
 services/       the rules: assets.py, lists.py, errors.py (no Flask)

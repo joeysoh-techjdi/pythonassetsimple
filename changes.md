@@ -15,6 +15,7 @@ Each link goes to the changes made after that commit, oldest first.
 - [6ca9098 MCP tests call the tools through an MCP client like an agent, update_asset requires holder](#6ca9098)
 - [f3efa1e updated readme](#f3efa1e)
 - [297e96e moved engine and session to database.py, one DBError enum for sqlite error codes and trigger texts](#297e96e)
+- [0dc4392 added mermaid section on MCP start, handshake, discovery and calls, documented the 10-second timeout](#0dc4392)
 
 <a id="fd4054e"></a>
 
@@ -900,3 +901,116 @@ sequence diagram. The README has a short paragraph that links to it. The main
 idea is how httpx counts: `timeout=10` limits each wait for data, not the whole
 request. A timeout also stops only the waiting, so Flask can still save the
 change. The times were measured with a slow test server. No code changed.
+
+<a id="0dc4392"></a>
+
+## 0dc4392 added mermaid section on MCP start, handshake, discovery and calls, documented the 10-second timeout
+
+### All settings come from config.py and a .env file
+
+**Files:** `config.py`, `.env.example`, `.gitignore`, `database.py`, `mcp_server.py`, `pyproject.toml`, `uv.lock`, `README.md`, `mermaid.md`
+
+**Why:** the user will put the site on a web host, and asked for every
+environment variable to be in one `.env` file in the root folder, with names that
+do not belong to one host. Before, `database.py` and `mcp_server.py` each read
+their own variable.
+
+**How:** `config.py` is now the only file that reads `os.environ`. It calls
+`load_dotenv()` from python-dotenv first, which copies the lines of `.env` into
+`os.environ`. Two ideas matter here.
+
+- **`load_dotenv()` does not replace a variable that is already set.** So a value
+  from a host's dashboard wins over `.env`, and so do the values the tests set.
+- **It must run before SQLAlchemy needs the value.** `create_engine()` runs when
+  `database.py` is imported, so the file path must be known by then. Importing
+  `config.py` at the top of `database.py` makes sure of that. `flask run` can load
+  `.env` by itself, but `python init_db.py` and `python mcp_server.py` do not go
+  through Flask's command line.
+
+A relative `DATABASE` starts at the project folder, not at the folder the command
+was run from. `ROOT / path` does this: if `path` is absolute, `pathlib` drops
+`ROOT`. Git ignores `.env`; `.env.example` is the copy in git. The defaults in
+`config.py` are the old ones, so the app works without a `.env` too.
+
+```diff
+ # config.py (new)
++ROOT = Path(__file__).resolve().parent
++load_dotenv(ROOT / ".env")
++DATABASE = str(ROOT / os.environ.get("DATABASE", "assets.sqlite"))
++ASSET_API_URL = os.environ.get("ASSET_API_URL", "http://127.0.0.1:5000/api")
++PUBLIC_HOST = os.environ.get("PUBLIC_HOST", "127.0.0.1")
+
+ # .env.example (new)
++DATABASE=assets.sqlite
++ASSET_API_URL=http://127.0.0.1:5000/api
++PUBLIC_HOST=127.0.0.1
+
+ # .gitignore
++.env
+
+ # database.py
+-DATABASE = os.environ.get(
+-    "DATABASE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets.sqlite")
+-)
++from config import DATABASE
+
+ # mcp_server.py
+-API_URL = os.environ.get("ASSET_API_URL", "http://127.0.0.1:5000/api")
++from config import ASSET_API_URL
+-client = httpx.Client(base_url=API_URL, timeout=10)
++client = httpx.Client(base_url=ASSET_API_URL, timeout=10)
+
+ # pyproject.toml
++    "python-dotenv>=1.2.4",
+```
+
+### asgi.py: the Flask app and the MCP server in one process
+
+**Files:** `asgi.py`, `tests/test_asgi.py`, `pyproject.toml`, `uv.lock`, `README.md`, `mermaid.md`
+
+**Why:** a web host such as Render gives the app one port. The site and the MCP
+server must share it, and an MCP client on another computer cannot use stdio.
+
+**How:** Flask is a WSGI app: one plain function call for each request. The MCP
+library's HTTP server is an ASGI app: async, so it can keep a connection open.
+uvicorn runs ASGI apps, so `a2wsgi` wraps the Flask app and runs each of its
+requests in a thread. The session in `database.py` is a `scoped_session`, which
+keeps one session per thread, so this is safe: Flask's
+`teardown_appcontext` still removes it at the end of each request.
+
+- **The MCP app is the outer one.** It has a start-up step that runs its session
+  manager. The Flask app is mounted at `/` as its last route, so it gets every
+  path except `/mcp`.
+- **The tools call Flask in-process.** With the usual client they would call
+  `127.0.0.1:5000`, where nothing listens on a web host. `httpx.WSGITransport`
+  passes each request straight to the Flask app. The same routes, Pydantic checks
+  and errors run, with no network.
+- **`PUBLIC_HOST` is the allowed host name.** The MCP library refuses other `Host`
+  headers with status 421. `127.0.0.1` and `localhost` are allowed on any port,
+  so the code does not need to know `PORT`; only the start command does.
+
+The tests run the app with uvicorn on a real port.
+
+```diff
+ # asgi.py (new)
++mcp_server.client = httpx.Client(
++    transport=httpx.WSGITransport(app=flask_app), base_url="http://flask/api"
++)
++app = mcp_server.server.streamable_http_app(
++    transport_security=TransportSecuritySettings(
++        allowed_hosts=[PUBLIC_HOST, "127.0.0.1:*", "localhost:*"],
++        allowed_origins=[f"https://{PUBLIC_HOST}", "http://127.0.0.1:*", "http://localhost:*"],
++    )
++)
++app.router.routes.append(Mount("/", WSGIMiddleware(flask_app)))
+
+ # tests/test_asgi.py (new)
++def test_flask_answers_every_other_path(site, fresh_db):
++async def test_mcp_and_the_web_api_share_the_data(site, fresh_db):
++def test_mcp_checks_the_host_name(site, host, allowed):
+
+ # pyproject.toml
++    "a2wsgi>=1.10.11",
++    "starlette>=1.10.0",
++    "uvicorn>=0.57.0",
+```

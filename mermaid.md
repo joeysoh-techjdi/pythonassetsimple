@@ -30,6 +30,7 @@ needs a Mermaid preview extension, such as "Markdown Preview Mermaid Support".
 23. [Brand autocomplete](#23-brand-autocomplete)
 24. [Sample data: seed.py](#24-sample-data-seedpy)
 25. [MCP: from server start to a tool call](#25-mcp-from-server-start-to-a-tool-call)
+26. [On a web host: asgi.py](#26-on-a-web-host-asgipy)
 
 ## 1. Where each library is used
 
@@ -88,6 +89,9 @@ components on each page call the API with `fetch` and draw what it returns.
 Everything is kept in one SQLite file. Two terminal commands work on the
 database without the web server. Claude Desktop reaches the same API
 through `mcp_server.py`, which it starts as a child process.
+
+On a web host, `asgi.py` puts the Flask app and the MCP tools in one process:
+see [section 26](#26-on-a-web-host-asgipy).
 
 ```mermaid
 flowchart LR
@@ -233,7 +237,9 @@ section 3.
 | File | Layer | What it does | Main names |
 | --- | --- | --- | --- |
 | `app.py` | | Creates the Flask app, registers the `api` and `web` blueprints, and throws away each request's database session when the request ends. `flask run` finds the `app` object here. | `create_app()`, `app` |
-| `database.py` | Data | The SQLite engine and the per-request session `db`. Turns on foreign keys for each connection. Also names the SQLite errors the app looks for: each `DBError` is an SQLite error code or the text of a trigger's error, and `DBError.get_error()` finds the one an `IntegrityError` came from. `init_db.py` builds the triggers from `DBError`. | `DATABASE`, `engine`, `db`, `DBError` |
+| `config.py` | | The settings. Reads the environment variables, and the `.env` file if there is one. | `DATABASE`, `ASSET_API_URL`, `PUBLIC_HOST` |
+| `asgi.py` | | For a web host: one app with the MCP server at `/mcp` and the Flask app at every other path. uvicorn runs it. | `app` |
+| `database.py` | Data | The SQLite engine and the per-request session `db`. Turns on foreign keys for each connection. Also names the SQLite errors the app looks for: each `DBError` is an SQLite error code or the text of a trigger's error, and `DBError.get_error()` finds the one an `IntegrityError` came from. `init_db.py` builds the triggers from `DBError`. | `engine`, `db`, `DBError` |
 | `models.py` | Data | The four tables as classes. Gives `Asset` its version counter for optimistic locking. | `Base`, `Category`, `Employee`, `Location`, `Asset`, `HOLDERS` |
 | `schemas.py` | Services | Pydantic models for the data the API receives. They check each field and convert it, such as `"3"` to `3`. | `AssetForm`, `CategoryForm`, `NameForm`, `ListQuery` |
 | `brands.py` | Services | The list of known brands, and the order the asset form suggests them in: most used first, then A to Z. | `BRANDS`, `ranked_brands()` |
@@ -254,6 +260,7 @@ section 3.
 | `init_db.py` | Script, run once: creates the tables and the four triggers, and gives a new database the five default categories. Safe to run again. | `init_db()`, `TRIGGERS`, `DEFAULT_CATEGORIES` |
 | `seed.py` | Script, optional: adds sample locations and employees, then random assets. | `add_sample_data()`, `add_missing()`, `LOCATIONS`, `EMPLOYEES`, `CATALOG` |
 | `tests/conftest.py` | Points the app at a temporary database before anything imports `database.py`, and gives each test a fresh database and a test client. | fixtures `fresh_db`, `client`, `holders` |
+| `tests/test_asgi.py` | Runs `asgi.py` with uvicorn on a real port. Tests the pages, the API, an MCP tool call, and the host name check. | fixture `site` and the `test_...` functions |
 | `tests/test_assets.py` | Tests the JSON API: add, edit, delete, sort and page, and each error status. Also checks that every page loads. | `post_asset()` and the `test_...` functions |
 | `tests/test_mcp_server.py` | Tests the MCP tools against the Flask app in the same process, through `httpx.WSGITransport`: add, edit and delete, a stale version, the API not running, and the tool hints. | fixture `api`, `call_tool()` and the `test_...` functions |
 | `tests/test_triggers.py` | Tests the SQLite triggers with plain SQL, without Flask. | `raises()`, `insert_asset()`, `set_holder()` and the `test_...` functions |
@@ -287,14 +294,16 @@ section 3.
 
 | File | What it does |
 | --- | --- |
-| `pyproject.toml` | The project's name, its Python version, its packages (Flask, Pydantic, SQLAlchemy, mcp and httpx for the MCP server, and pytest for development), and pytest's settings. |
+| `pyproject.toml` | The project's name, its Python version, its packages (Flask, Pydantic, SQLAlchemy, python-dotenv for `.env`, mcp and httpx for the MCP server, a2wsgi, starlette and uvicorn for `asgi.py`, and pytest for development), and pytest's settings. |
 | `uv.lock` | The exact package versions `uv sync` installs. Written by uv, not by hand. |
-| `.gitignore` | Files git leaves out: the SQLite database, Python caches and the `.venv` folder. |
+| `.gitignore` | Files git leaves out: the SQLite database, Python caches, the `.venv` folder and `.env`. |
+| `.env.example` | The settings with their usual values. Copy it to `.env`. |
 
 ## 5. Files and imports
 
-Each arrow points from a file to a file it imports. `database.py` and
-`models.py` import nothing from this project, so every other file can use them. `schemas.py` does
+Each arrow points from a file to a file it imports. `database.py` imports only
+`config.py`, and `models.py` imports nothing from this project, so every other
+file can use them. `schemas.py` does
 not import `models.py`: the Pydantic models and the SQLAlchemy models are
 separate, and `services/assets.py` copies values from one to the other.
 
@@ -326,6 +335,9 @@ flowchart TB
     MODELS["models.py<br/>tables"]
     BRANDS["brands.py<br/>BRANDS, ranked_brands()"]
     DATABASE["database.py<br/>engine, db, DBError"]
+    CONFIG["config.py<br/>settings from .env"]
+    MCP["mcp_server.py<br/>MCP tools"]
+    ASGI["asgi.py<br/>Flask and MCP in one app"]
     subgraph Scripts["Scripts: python ..."]
         INITPY["init_db.py"]
         SEEDPY["seed.py"]
@@ -338,6 +350,11 @@ flowchart TB
     APP --> APII
     APP --> WEB
     APP --> DATABASE
+    DATABASE --> CONFIG
+    MCP --> CONFIG
+    ASGI --> APP
+    ASGI --> MCP
+    ASGI --> CONFIG
     APII --> SERR
     APII -. "imports its route modules" .-> APIA
     APII -.-> APIL
@@ -1548,7 +1565,7 @@ how to start it.
 `mcp_server.py` sends its requests to Flask with one shared `httpx.Client`:
 
 ```python
-client = httpx.Client(base_url=API_URL, timeout=10)
+client = httpx.Client(base_url=ASSET_API_URL, timeout=10)
 ```
 
 If Flask sends nothing for 10 seconds, httpx stops waiting and raises
@@ -1578,3 +1595,51 @@ the harm if Claude retries anyway: serial numbers are unique, so a second
 
 This timeout covers only the step from `mcp_server.py` to Flask. How long the
 harness waits for `mcp_server.py` is the harness's own setting.
+
+This timeout does not apply on a web host, where `asgi.py` calls Flask without
+a network (section 26).
+
+## 26. On a web host: asgi.py
+
+A web host gives the app one port, so one process must answer for both Flask and
+MCP. They use different interfaces:
+
+- **WSGI** is what Flask speaks: one function call for each request, in a
+  thread, which returns the whole answer.
+- **ASGI** is what the MCP library's HTTP server speaks: async functions that
+  can keep a connection open and send messages over time.
+
+uvicorn is an ASGI server. `a2wsgi` wraps the Flask app so that it looks like an
+ASGI app, and runs each Flask request in a thread.
+
+```mermaid
+flowchart LR
+    BROWSER["Browser"]
+    AGENT["MCP client"]
+    subgraph Process["One process: uvicorn asgi:app"]
+        ROUTER{"path"}
+        HOST{"Host header<br/>allowed?"}
+        TOOLS["mcp_server.py<br/>the 11 tools"]
+        WRAP["a2wsgi<br/>WSGIMiddleware"]
+        FLASK["Flask app<br/>web/ and api/"]
+    end
+    DB[("SQLite file")]
+
+    BROWSER -- "/, /assets/new, /api/..." --> ROUTER
+    AGENT -- "/mcp" --> ROUTER
+    ROUTER -- "/mcp" --> HOST
+    HOST -- yes --> TOOLS
+    HOST -- no --> REFUSED["421 Invalid Host header"]
+    ROUTER -- "any other path" --> WRAP
+    WRAP --> FLASK
+    TOOLS -- "httpx.WSGITransport<br/>no network" --> FLASK
+    FLASK --> DB
+```
+
+The tools still send HTTP requests to `/api`, but `asgi.py` gives `mcp_server.py`
+an `httpx.Client` that passes them straight to the Flask app. So the same routes
+and checks run, and the process needs no address for itself.
+
+The host name check stops a web page on another site from reaching the MCP
+server through a visitor's browser. It is not a login. `PUBLIC_HOST` sets the
+name that is allowed.

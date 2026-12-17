@@ -16,10 +16,10 @@ messages come back to Claude word for word.
     browser ──────HTTP (fetch)────────────────▶ api/ ─▶ services/ ─▶ models.py
     Claude ─stdio─▶ mcp_server.py ─HTTP (httpx)─▶ api/
 
-Set ASSET_API_URL to use an API somewhere else (default below).
+Set ASSET_API_URL to use an API somewhere else (see config.py). On a web host,
+asgi.py serves these same tools over HTTP at /mcp instead of over stdio.
 """
 
-import os
 from typing import Literal
 
 import httpx
@@ -27,11 +27,11 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import ToolAnnotations
 
-API_URL = os.environ.get("ASSET_API_URL", "http://127.0.0.1:5000/api")
+from config import ASSET_API_URL
 
 # One client for the whole process: it keeps the connection to Flask open
 # between calls. Tests swap it for one that calls the Flask app in-process.
-client = httpx.Client(base_url=API_URL, timeout=10)
+client = httpx.Client(base_url=ASSET_API_URL, timeout=10)
 
 server = MCPServer(
     "assets",
@@ -76,14 +76,14 @@ def call(method, path, **kwargs):
         response = client.request(method, path, **kwargs)
     except httpx.TransportError:
         raise ToolError(
-            f"The asset app is not answering at {API_URL}. "
+            f"The asset app is not answering at {ASSET_API_URL}. "
             "Start it with: uv run flask run"
         ) from None
     try:
         body = response.json()
     except ValueError:
         raise ToolError(
-            f"{API_URL} answered with status {response.status_code} but no JSON. "
+            f"{ASSET_API_URL} answered with status {response.status_code} but no JSON. "
             "Is something else running on that port?"
         ) from None
     if response.is_error:

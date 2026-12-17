@@ -1,19 +1,16 @@
 """The database connection, and the SQLite errors this app looks for.
 
-models.py holds the tables. This file imports nothing from the project, so
-every other file can import it.
+models.py holds the tables. This file imports only config.py from the
+project, so every other file can import it.
 """
 
-import os
 import sqlite3
 from enum import Enum
 
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import scoped_session, sessionmaker
 
-DATABASE = os.environ.get(
-    "DATABASE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets.sqlite")
-)
+from config import DATABASE
 
 engine = create_engine(f"sqlite:///{DATABASE}")
 
