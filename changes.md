@@ -14,6 +14,7 @@ Each link goes to the changes made after that commit, oldest first.
 - [2b91456 added mcp server for claude desktop that calls the json api, fixed asset form options import, changes.md contents links, moved changes.md rules to global claude.md](#2b91456)
 - [6ca9098 MCP tests call the tools through an MCP client like an agent, update_asset requires holder](#6ca9098)
 - [f3efa1e updated readme](#f3efa1e)
+- [297e96e moved engine and session to database.py, one DBError enum for sqlite error codes and trigger texts](#297e96e)
 
 <a id="fd4054e"></a>
 
@@ -858,3 +859,44 @@ change, delete `assets.sqlite`, then run `init_db.py` and `seed.py` again.
 +    assert info.value.orig.sqlite_errorcode == DBError.TRIGGER.value
 +    assert DBError.get_error(info.value) is error
 ```
+
+<a id="297e96e"></a>
+
+## 297e96e moved engine and session to database.py, one DBError enum for sqlite error codes and trigger texts
+
+### mermaid.md: how MCP discovery and a tool call work
+
+**Files:** `mermaid.md`
+
+**Why:** the diagrams showed `mcp_server.py` only as a box between Claude
+Desktop and the API. They did not say how Claude learns which tools exist, or
+where the tool schemas come from.
+
+**How:** the new section 25 follows the steps in order: start, handshake,
+discovery (`tools/list`), inference and call. It explains two ideas.
+
+- **The SDK uses Pydantic for three jobs.** At start, `create_model()` makes a
+  class from each function's type hints, and `model_json_schema()` turns it into
+  the schema Claude reads. For `tools/list`, the tools are Pydantic objects, and
+  `model_dump()` and `model_dump_json()` turn them into JSON, with
+  `input_schema` renamed to `inputSchema` by an alias. For `tools/call`,
+  `model_validate()` checks the arguments with the class made at start.
+- **The harness keeps a copy.** It asks for the `instructions` and the tool list
+  (with the docstrings) once, and builds every request to the model from that
+  copy. The Claude API's prompt cache is a separate, second cache.
+
+The JSON examples were recorded from `mcp_server.py` running with `mcp` 2.3.0.
+
+### README.md and mermaid.md: the 10-second timeout of the MCP server
+
+**Files:** `README.md`, `mermaid.md`
+
+**Why:** `mcp_server.py` waits at most 10 seconds for Flask, but only the code
+said so. The error text says to start Flask, which is confusing when Flask is
+running but slow.
+
+**How:** `mermaid.md` has a new part at the end of section 25, and a note in its
+sequence diagram. The README has a short paragraph that links to it. The main
+idea is how httpx counts: `timeout=10` limits each wait for data, not the whole
+request. A timeout also stops only the waiting, so Flask can still save the
+change. The times were measured with a slow test server. No code changed.

@@ -29,6 +29,7 @@ needs a Mermaid preview extension, such as "Markdown Preview Mermaid Support".
 22. [Admin pages](#22-admin-pages)
 23. [Brand autocomplete](#23-brand-autocomplete)
 24. [Sample data: seed.py](#24-sample-data-seedpy)
+25. [MCP: from server start to a tool call](#25-mcp-from-server-start-to-a-tool-call)
 
 ## 1. Where each library is used
 
@@ -1241,3 +1242,339 @@ flowchart TB
     ADDA --> LOOP
     LOOP -- no --> COMMIT["db.commit()<br/>one transaction for everything"]
 ```
+
+## 25. MCP: from server start to a tool call
+
+`mcp_server.py` gives Claude 11 tools. Claude does not know them in advance:
+the harness asks the server for them each time it connects.
+This is called discovery. Three parties take part:
+
+- **The model** (Claude) reads text and picks a tool. It never talks to the
+  server itself.
+- **The harness** is the program around the model, such as Claude Desktop or
+  Claude Code. It starts the server, asks for its tools, shows them to the
+  model, and sends the calls the model asks for. MCP calls it the client.
+- **The server** (`mcp_server.py`) describes its tools and runs them.
+
+The harness and the server send each other JSON-RPC messages, one per line,
+over the server's stdin and stdout. A request has an `id`, and its answer has
+the same `id`. A message with no `id` is a notification, and gets no answer.
+
+### The steps
+
+| Step | Who starts it | Message | What happens |
+| --- | --- | --- | --- |
+| 1. Start | Harness | none | It runs the command in its config file. Python runs `mcp_server.py`, and each `@server.tool()` builds one tool's schema. Then `server.run()` waits for messages on stdin. |
+| 2. Handshake | Harness | `initialize`, then `notifications/initialized` | The two agree on a protocol version. The server sends its name, what it can do, and its `instructions`. The harness keeps the instructions. |
+| 3. Discovery | Harness | `tools/list` | The server sends every tool as JSON, made by Pydantic: name, docstring, input schema and hints. The harness keeps the list. |
+| 4. Inference | Harness | a request to the model, not MCP | The model gets the instructions and the tools from the harness's copy, and the user's question. It answers with a tool name and arguments. |
+| 5. Call | Harness | `tools/call` | The SDK checks the arguments and runs the function, which calls the JSON API. |
+| 6. Inference again | Harness | a request to the model, not MCP | The model reads the result, then answers the user or asks for another call. |
+
+Steps 1 to 3 happen once, when the harness connects. Steps 4 to 6 repeat for
+each question, with no new `tools/list`.
+
+```mermaid
+sequenceDiagram
+    actor U as User
+    participant M as Claude, the model
+    participant C as Harness, such as Claude Desktop
+    participant S as mcp_server.py
+    participant A as Flask API
+
+    rect rgba(128, 128, 128, 0.12)
+        Note over C,S: 1. Start
+        C->>S: run the command from the config file
+        Note right of S: Pydantic builds a JSON Schema from<br/>each tool's type hints,<br/>then server.run() reads stdin
+    end
+    rect rgba(128, 128, 128, 0.12)
+        Note over C,S: 2. Handshake
+        C->>S: initialize: protocolVersion, capabilities, clientInfo
+        S-->>C: protocolVersion, capabilities, serverInfo, instructions
+        Note over C: keeps the instructions
+        C-)S: notifications/initialized
+    end
+    rect rgba(128, 128, 128, 0.12)
+        Note over C,S: 3. Discovery
+        C->>S: tools/list
+        Note right of S: Pydantic turns the Tool objects<br/>into JSON: model_dump(), then<br/>model_dump_json()
+        S-->>C: 11 tools: name, description (the docstring),<br/>inputSchema, annotations
+        Note over C: keeps the tool list, docstrings included
+    end
+    U->>C: "Add a Dell laptop, serial SN1"
+    rect rgba(128, 128, 128, 0.12)
+        Note over M,C: 4. Inference
+        Note over C: reads its own copy,<br/>sends nothing to the server
+        C->>M: instructions, tools with their docstrings,<br/>and the question
+        M-->>C: tool_use: create_asset, with its arguments
+    end
+    rect rgba(128, 128, 128, 0.12)
+        Note over C,A: 5. Call
+        C->>S: tools/call: create_asset, with its arguments
+        Note right of S: Pydantic checks the arguments
+        S->>A: POST /api/assets
+        Note over S,A: waits up to 10 seconds for Flask,<br/>then gives up with isError: true
+        A-->>S: 201, the new asset as JSON
+        S-->>C: content: the JSON as text, isError: false
+    end
+    rect rgba(128, 128, 128, 0.12)
+        Note over M,C: 6. Inference again
+        C->>M: the same instructions and tools again,<br/>the question, the tool_use<br/>and the tool_result
+        Note over M: the part that did not change<br/>can come from the prompt cache
+        M-->>C: "Added SN1, a Dell laptop."
+    end
+    C-->>U: the answer
+    Note over U,S: The next question starts at step 4. The harness still has its copy.
+```
+
+To fill in `category_id`, the model would first call `asset_options`, to find
+the id of "Laptop". The diagram leaves that call out. It is one more round of
+steps 4 and 5.
+
+### The handshake
+
+These are the real messages, with the `instructions` text cut short:
+
+```text
+harness: {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+            "protocolVersion": "2025-11-25", "capabilities": {},
+            "clientInfo": {"name": "demo", "version": "1"}}}
+
+server:  {"jsonrpc": "2.0", "id": 0, "result": {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {"prompts": {"listChanged": false},
+                             "resources": {"listChanged": false, "subscribe": false},
+                             "tools": {"listChanged": false}},
+            "serverInfo": {"name": "assets", "version": ""},
+            "instructions": "A register of company assets (laptops, ..."}}
+
+harness: {"jsonrpc": "2.0", "method": "notifications/initialized"}
+```
+
+`name` and `instructions` are the values given to `MCPServer(...)`. The harness
+can show the instructions to the model, so they hold what no single tool can
+say, such as "first read it with get_asset and pass its version".
+
+If the harness sends `tools/list` before `initialize`, the server answers with
+error -32602, "Invalid request parameters".
+
+Protocol version 2026-07-28 has no handshake. The harness can send
+`server/discover` to get the same instructions, or go straight to
+`tools/list`. The SDK used here (`mcp` 2.3.0) supports both ways, and the first
+message decides which one the connection uses. The tools are the same.
+
+### How the SDK uses Pydantic
+
+`mcp_server.py` never imports Pydantic. The MCP Python SDK (the `mcp` package)
+uses it for three jobs.
+
+**1. At start, it builds the schemas.** `@server.tool()` runs when Python loads
+the file. It reads the function's signature and uses Pydantic's
+`create_model()` to make a model class from it, with one field for each
+parameter. It is the same kind of class as `AssetForm` in `schemas.py`, but
+made by code. Pydantic's `model_json_schema()` then describes that class as
+JSON Schema, a standard way to say which JSON is valid. The server keeps the
+class and the schema.
+
+**2. For `tools/list`, it turns the tools into JSON.** Every MCP message is a
+Pydantic model too, from the `mcp_types` package. This is the SDK's code,
+shortened:
+
+```python
+# mcp/server/mcpserver/server.py: one Tool for each function
+result = ListToolsResult(tools=[
+    Tool(name=info.name, description=info.description,   # the docstring
+         input_schema=info.parameters,                   # from model_json_schema()
+         annotations=info.annotations)
+    for info in tools
+])
+
+# mcp/server/runner.py: the Pydantic objects become a dict
+data = result.model_dump(by_alias=True, mode="json", exclude_none=True)
+
+# mcp/server/stdio.py: the whole message becomes one line of JSON on stdout
+message = JSONRPCResponse(jsonrpc="2.0", id=1, result=data)
+line = message.model_dump_json(by_alias=True, exclude_unset=True)
+```
+
+- `by_alias=True` changes the names. Python code says `input_schema`, and MCP
+  says `inputSchema`. The base class of the models has
+  `alias_generator=to_camel`, which makes the second name from the first.
+- `mode="json"` leaves only values that JSON can hold.
+- `exclude_none=True` leaves out the fields that are not set, such as `title`,
+  `icons` and `outputSchema`.
+
+Between the two steps, the SDK checks the dict against the Pydantic model for
+the protocol version in use, and drops the fields that version does not have.
+
+**3. For `tools/call`, it checks the arguments.** `model_validate()` runs on the
+class from job 1, before your function does.
+
+So one function signature tells the model what to send, and also checks what
+arrives. The two cannot disagree.
+
+### What the harness keeps
+
+The harness asks for the `instructions` and the tool list once, and keeps both
+in its memory while it is connected. The docstrings are in that copy, as each
+tool's `description`. The server is not asked again when the user sends a
+question.
+
+The Claude API remembers nothing between requests. So the harness builds each
+request from its copy:
+
+| From `mcp_server.py` | Arrives in | Where the model usually sees it |
+| --- | --- | --- |
+| `instructions=` in `MCPServer(...)` | the `initialize` answer | the system prompt |
+| each function's docstring | `tools/list`, as `description` | `tools`, as `description` |
+| each function's type hints | `tools/list`, as `inputSchema` | `tools`, as `input_schema` |
+
+There is a second cache, in the Claude API. It is called **prompt caching**, and
+the harness turns it on in its requests. The API stores the start of a request,
+in the order tools, system prompt, messages. If the next request starts the same
+way, the API reads that part from the cache, which costs less. The cache lasts 5
+minutes by default, and each use starts the 5 minutes again. A change to one
+docstring changes the start of the request, so nothing after it can be reused.
+
+Harnesses differ in what they send:
+
+- **Claude Code** loads the `instructions` and the tool names when a session
+  starts. By default, it gives the model a tool's docstring and schema only when
+  the model searches for that tool. It cuts off `instructions` after 4,096
+  characters.
+- **Claude Desktop**: the MCP documentation does not say how it uses
+  `instructions`. MCP lets each harness decide.
+
+What this means when you edit `mcp_server.py`: the running server and the
+harness both still have the old text. Restart the server (quit Claude Desktop
+and open it again) to send the new one. The server does not announce changes:
+its handshake says `"listChanged": false`.
+
+### Example: create_asset in tools/list
+
+The code:
+
+```python
+@server.tool(annotations=ADD)
+def create_asset(
+    serial_number: str,
+    category_id: int,
+    brand: str,
+    holder: str | None = None,
+    description: str = "",
+) -> dict:
+    """Adds an asset. holder is 'employee:<id>', 'location:<id>' or null for no
+    holder. Serial numbers are unique, ignoring case."""
+```
+
+What the SDK sends for it. The other 10 tools are left out:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "tools": [
+      {
+        "name": "create_asset",
+        "description": "Adds an asset. holder is 'employee:<id>', 'location:<id>' or null for no\n    holder. Serial numbers are unique, ignoring case.",
+        "inputSchema": {
+          "title": "create_assetArguments",
+          "type": "object",
+          "properties": {
+            "serial_number": {"title": "Serial Number", "type": "string"},
+            "category_id": {"title": "Category Id", "type": "integer"},
+            "brand": {"title": "Brand", "type": "string"},
+            "holder": {
+              "title": "Holder",
+              "anyOf": [{"type": "string"}, {"type": "null"}],
+              "default": null
+            },
+            "description": {"title": "Description", "type": "string", "default": ""}
+          },
+          "required": ["serial_number", "category_id", "brand"]
+        },
+        "annotations": {"readOnlyHint": false, "destructiveHint": false}
+      }
+    ]
+  }
+}
+```
+
+How each part of the Python code becomes JSON Schema:
+
+| In the function | In the tool list |
+| --- | --- |
+| `category_id: int` | `"type": "integer"` |
+| `holder: str \| None` | `"anyOf": [{"type": "string"}, {"type": "null"}]` |
+| a parameter with no default | its name is in `required` |
+| `description: str = ""` | `"default": ""`, and not in `required` |
+| `list_name: Literal["categories", "employees", "locations"]` (in `list_items`) | `"enum": ["categories", "employees", "locations"]` |
+| the docstring | `description` |
+| `annotations=ADD` | `annotations`: hints for the harness, such as when to ask the user first |
+| `-> dict` | nothing: a plain `dict` does not say which keys it has, so there is no `outputSchema` |
+
+The schema can only say what the type hints say. It does not say that `holder`
+must look like `employee:3`. The docstring tells the model that, and the API
+checks it.
+
+### From the tool list to a call
+
+The model sees the tools as part of its input. It answers with a `tool_use`
+block, and the harness turns it into a `tools/call`:
+
+```text
+model:   {"type": "tool_use", "id": "toolu_...", "name": "create_asset",
+          "input": {"serial_number": "SN1", "category_id": 1, "brand": "Dell"}}
+
+harness: {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+            "name": "create_asset",
+            "arguments": {"serial_number": "SN1", "category_id": 1, "brand": "Dell"}}}
+
+server:  {"jsonrpc": "2.0", "id": 2, "result": {
+            "content": [{"type": "text", "text": "{\n  \"brand\": \"Dell\", ... \"version\": 1\n}"}],
+            "isError": false}}
+```
+
+The arguments are checked twice. The SDK checks their types against the model
+it made from the signature. Then the API checks the rules, such as whether
+category 99 exists. Either way, a mistake comes back as a normal result with
+`isError: true` and a text that the model can read, so it can correct itself
+and try again. The same happens when Flask is not running: the text then says
+how to start it.
+
+### The 10-second timeout
+
+`mcp_server.py` sends its requests to Flask with one shared `httpx.Client`:
+
+```python
+client = httpx.Client(base_url=API_URL, timeout=10)
+```
+
+If Flask sends nothing for 10 seconds, httpx stops waiting and raises
+`httpx.TimeoutException`. That is a kind of `httpx.TransportError`, so `call()`
+catches it together with "Flask is not running", and Claude gets the same text
+for both:
+
+```text
+The asset app is not answering at http://127.0.0.1:5000/api. Start it with: uv run flask run
+```
+
+| What happens | What the tool call does |
+| --- | --- |
+| Flask is not running | fails without waiting for the 10 seconds |
+| Flask is running, but sends nothing for 10 seconds (for example, it is stopped at a breakpoint) | fails after 10 seconds, with the same text |
+| Flask sends its answer slowly, with no gap of 10 seconds | works, even if the whole answer takes longer than 10 seconds |
+
+The limit is on each wait, not on the whole call: each time data arrives, the 10
+seconds start again. Connecting to Flask has its own limit of 10 seconds.
+
+**A timeout does not undo the request.** Only the MCP server stops waiting.
+Flask can still finish the work and save the change. So after a timeout on a
+create, edit or delete, read the data again before you retry. Two rules limit
+the harm if Claude retries anyway: serial numbers are unique, so a second
+`create_asset` gets a 409 error, and so does an edit that uses an old version
+(section 19).
+
+This timeout covers only the step from `mcp_server.py` to Flask. How long the
+harness waits for `mcp_server.py` is the harness's own setting.

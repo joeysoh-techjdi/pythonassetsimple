@@ -157,6 +157,12 @@ does. It goes through HTTP instead, for these reasons:
 The cost: Flask must be running. If it is not, every tool answers "The
 asset app is not answering at ... Start it with: uv run flask run".
 
+The tools give the same answer if Flask is running but sends nothing for 10
+seconds. This limit is `timeout=10` in `mcp_server.py`. Flask can still finish
+the request after that, so check the data before you try a create, edit or
+delete again. [mermaid.md](mermaid.md#the-10-second-timeout), section 25,
+explains the details.
+
 Calling `services/` directly would remove that need, and would suit an app
 with no web server at all. Writing SQL in the MCP server would skip the
 services' rules, and is the one choice to avoid.
