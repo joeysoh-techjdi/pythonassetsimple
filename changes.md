@@ -1,27 +1,32 @@
 # Changes
 
 Every change to this project, with the code that changed, why it changed and
-how it works now. Each section is a commit. A change is listed under the
-commit that was current just before the change was made. `CLAUDE.md` says how
-to keep this file up to date.
+how it works now. Each section is a commit, and holds the changes that commit
+contains: `git show <hash>` shows the same changes. Changes that are not
+committed yet are in a last section, `Not committed yet`, which gets the
+commit's hash after the commit. `~/.claude/CLAUDE.md` says how to keep this
+file up to date.
+
+The log starts after commit `fd4054e`, so the commits before `b9e0c37` have no
+section. Commit `f3efa1e` has none either: no logged change went into it.
 
 ## Contents
 
-Each link goes to the changes made after that commit, oldest first.
+Each link goes to the changes in that commit, oldest first.
 
-- [fd4054e updated mermaid for the API and Alpine architecture, added a section on every file](#fd4054e)
 - [b9e0c37 handle server-down and failed loads in the UI, JSON errors under /api, fewer queries for the asset table](#b9e0c37)
 - [2b91456 added mcp server for claude desktop that calls the json api, fixed asset form options import, changes.md contents links, moved changes.md rules to global claude.md](#2b91456)
 - [6ca9098 MCP tests call the tools through an MCP client like an agent, update_asset requires holder](#6ca9098)
-- [f3efa1e updated readme](#f3efa1e)
+- [13de147 update_asset requires description](#13de147)
 - [297e96e moved engine and session to database.py, one DBError enum for sqlite error codes and trigger texts](#297e96e)
 - [0dc4392 added mermaid section on MCP start, handshake, discovery and calls, documented the 10-second timeout](#0dc4392)
 - [2f9f353 added asgi.py to serve Flask and the MCP server in one process on a web host, moved settings to config.py and .env](#2f9f353)
 - [08d9c27 seed adds 1000 employees and 10000 assets with a bulk insert, 20 locations, --employees option](#08d9c27)
+- [0970ddc database folder with sqlite.py and pg.py, picked from DATABASE_URL, postgres triggers and NOCASE collation, tests on either database](#0970ddc)
 
-<a id="fd4054e"></a>
+<a id="b9e0c37"></a>
 
-## fd4054e updated mermaid for the API and Alpine architecture, added a section on every file
+## b9e0c37 handle server-down and failed loads in the UI, JSON errors under /api, fewer queries for the asset table
 
 ### API calls no longer fail silently when the server is down
 
@@ -415,9 +420,9 @@ to fix, so they are unchanged.
 was current before the change. This file starts with the changes made on top
 of `fd4054e`.
 
-<a id="b9e0c37"></a>
+<a id="2b91456"></a>
 
-## b9e0c37 handle server-down and failed loads in the UI, JSON errors under /api, fewer queries for the asset table
+## 2b91456 added mcp server for claude desktop that calls the json api, fixed asset form options import, changes.md contents links, moved changes.md rules to global claude.md
 
 ### Asset form options: import Employee and Location again
 
@@ -583,9 +588,9 @@ changed in the turn, and the Contents links, anchors and headings must match.
 If not, Claude is told what is missing and must carry on. A second failure
 ends the turn with a warning to the user instead, so the hook cannot loop.
 
-<a id="2b91456"></a>
+<a id="6ca9098"></a>
 
-## 2b91456 added mcp server for claude desktop that calls the json api, fixed asset form options import, changes.md contents links, moved changes.md rules to global claude.md
+## 6ca9098 MCP tests call the tools through an MCP client like an agent, update_asset requires holder
 
 ### update_asset requires the holder (your own edit)
 
@@ -703,9 +708,9 @@ stdin and stdout. The child's stderr log goes to a temporary file through
 -                                      holder=asset["holder"])
 ```
 
-<a id="6ca9098"></a>
+<a id="13de147"></a>
 
-## 6ca9098 MCP tests call the tools through an MCP client like an agent, update_asset requires holder
+## 13de147 update_asset requires description
 
 ### update_asset requires the description too (your own edit)
 
@@ -730,9 +735,9 @@ pass `description` on every `update_asset` call, so they did not change.
 +    description: str,
 ```
 
-<a id="f3efa1e"></a>
+<a id="297e96e"></a>
 
-## f3efa1e updated readme
+## 297e96e moved engine and session to database.py, one DBError enum for sqlite error codes and trigger texts
 
 ### db_messages.py becomes database.py, and holds the engine and the session
 
@@ -863,9 +868,9 @@ change, delete `assets.sqlite`, then run `init_db.py` and `seed.py` again.
 +    assert DBError.get_error(info.value) is error
 ```
 
-<a id="297e96e"></a>
+<a id="0dc4392"></a>
 
-## 297e96e moved engine and session to database.py, one DBError enum for sqlite error codes and trigger texts
+## 0dc4392 added mermaid section on MCP start, handshake, discovery and calls, documented the 10-second timeout
 
 ### mermaid.md: how MCP discovery and a tool call work
 
@@ -904,9 +909,9 @@ idea is how httpx counts: `timeout=10` limits each wait for data, not the whole
 request. A timeout also stops only the waiting, so Flask can still save the
 change. The times were measured with a slow test server. No code changed.
 
-<a id="0dc4392"></a>
+<a id="2f9f353"></a>
 
-## 0dc4392 added mermaid section on MCP start, handshake, discovery and calls, documented the 10-second timeout
+## 2f9f353 added asgi.py to serve Flask and the MCP server in one process on a web host, moved settings to config.py and .env
 
 ### All settings come from config.py and a .env file
 
@@ -1017,9 +1022,9 @@ The tests run the app with uvicorn on a real port.
 +    "uvicorn>=0.57.0",
 ```
 
-<a id="2f9f353"></a>
+<a id="08d9c27"></a>
 
-## 2f9f353 added asgi.py to serve Flask and the MCP server in one process on a web host, moved settings to config.py and .env
+## 08d9c27 seed adds 1000 employees and 10000 assets with a bulk insert, 20 locations, --employees option
 
 ### Seed data: 1000 employees and 10000 assets, inserted in bulk
 
@@ -1117,9 +1122,9 @@ with a realistic volume.
 +    parser.add_argument("--assets", type=int, default=10000, help="how many assets (default 10000)")
 ```
 
-<a id="08d9c27"></a>
+<a id="0970ddc"></a>
 
-## 08d9c27 seed adds 1000 employees and 10000 assets with a bulk insert, 20 locations, --employees option
+## 0970ddc database folder with sqlite.py and pg.py, picked from DATABASE_URL, postgres triggers and NOCASE collation, tests on either database
 
 ### database/ package: SQLite or PostgreSQL, picked from DATABASE_URL
 
