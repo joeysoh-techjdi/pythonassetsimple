@@ -17,7 +17,7 @@ With [uv](https://docs.astral.sh/uv/):
 uv sync
 copy .env.example .env          # once: your settings
 uv run python init_db.py        # once: creates the database
-uv run python seed.py           # optional: sample data (--assets 100 --random-seed N)
+uv run python seed.py           # optional: sample data (--employees 1000 --assets 10000 --random-seed N)
 uv run flask run --debug        # http://127.0.0.1:5000
 ```
 

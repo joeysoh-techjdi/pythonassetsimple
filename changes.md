@@ -16,6 +16,7 @@ Each link goes to the changes made after that commit, oldest first.
 - [f3efa1e updated readme](#f3efa1e)
 - [297e96e moved engine and session to database.py, one DBError enum for sqlite error codes and trigger texts](#297e96e)
 - [0dc4392 added mermaid section on MCP start, handshake, discovery and calls, documented the 10-second timeout](#0dc4392)
+- [2f9f353 added asgi.py to serve Flask and the MCP server in one process on a web host, moved settings to config.py and .env](#2f9f353)
 
 <a id="fd4054e"></a>
 
@@ -1013,4 +1014,104 @@ The tests run the app with uvicorn on a real port.
 +    "a2wsgi>=1.10.11",
 +    "starlette>=1.10.0",
 +    "uvicorn>=0.57.0",
+```
+
+<a id="2f9f353"></a>
+
+## 2f9f353 added asgi.py to serve Flask and the MCP server in one process on a web host, moved settings to config.py and .env
+
+### Seed data: 1000 employees and 10000 assets, inserted in bulk
+
+**Files:** `seed.py`, `README.md`, `mermaid.md`
+
+**Why:** the user asked for much more sample data, about 1000 employees and
+10000 assets, so the paged table, sorting and the holder lists can be tried
+with a realistic volume.
+
+**How:**
+
+- **Employees.** A list of 1000 typed-out names would be long, so
+  `employee_names(count)` builds every pairing of 50 `FIRST_NAMES` and 50
+  `LAST_NAMES` (2500 names), shuffles them, and takes the first `count`. The
+  shuffle uses its own `random.Random("employee names")`, a fixed seed, not
+  `--random-seed`. So the list is the same on every run, and `add_missing()`
+  still finds the names that are already there: running the script again adds
+  no duplicate employees. Asking for more than 2500 is a `ValueError`.
+- **Locations.** `LOCATIONS` grows from 10 to 20, so the two thirds of assets
+  held by a location are spread more thinly.
+- **Bulk insert.** Before, each asset was an `Asset(...)` object passed to
+  `db.add()`. The session tracks each object (identity map, change history)
+  and, on flush, works out each INSERT and reads back the new id. Now each
+  asset is a plain dict, and `db.execute(insert(Asset), rows)` sends them all
+  at once. This is SQLAlchemy 2.0's "ORM bulk INSERT": given a list of dicts,
+  it runs one INSERT statement with every row (an executemany) and builds no
+  objects. Bulk mode skips the mapper's `version_id_col` handling, so each
+  dict sets `"version": 1` itself; without it the NOT NULL column would fail.
+  The holder triggers in `init_db.py` still run for every row, because they
+  are in SQLite, not in SQLAlchemy. 10000 assets take about half a second.
+- **Options.** New `--employees N` (default 1000). `--assets` now defaults to
+  10000. `add_sample_data()` takes `employee_count` first.
+- `README.md` and `mermaid.md` (sections 6 and 24, and the file table) give
+  the new defaults and the bulk insert step.
+
+```diff
+-from sqlalchemy import select
++from sqlalchemy import insert, select
+
++# Employee names are every first name with every last name: 50 x 50 = 2500.
++FIRST_NAMES = (
++    "Aisha", "Amir", "Ana", "Arjun", "Ben", "Carlos", "Chloe", "Daniel", "David", "Elena",
++    ...
++)
++LAST_NAMES = (
++    "Abdullah", "Ahmed", "Ali", "Brown", "Chen", "Costa", "Das", "Dubois", "Fernandes", "Garcia",
++    ...
++)
+
++def employee_names(count):
++    """The first count sample employee names, the same ones on every run."""
++    names = [f"{first} {last}" for first in FIRST_NAMES for last in LAST_NAMES]
++    if count > len(names):
++        raise ValueError(f"There are only {len(names)} sample employee names.")
++    random.Random("employee names").shuffle(names)
++    return names[:count]
+
+-def add_sample_data(asset_count=100, random_seed=None):
++def add_sample_data(employee_count=1000, asset_count=10000, random_seed=None):
+     rng = random.Random(random_seed)
+     locations_added = add_missing(Location, LOCATIONS)
+-    employees_added = add_missing(Employee, EMPLOYEES)
++    employees_added = add_missing(Employee, employee_names(employee_count))
+     ...
++    rows = []
+     for _ in range(asset_count):
+         ...
+-        if rng.random() < 1 / 3:  # about a third are on loan to an employee
++        if employee_ids and rng.random() < 1 / 3:  # about a third are on loan to an employee
+         ...
+-        db.add(
+-            Asset(
+-                serial_number=serial,
+-                ...
+-            )
+-        )
++        rows.append(
++            {
++                "serial_number": serial,
++                ...
++                "version": 1,  # a bulk insert does not set the version column itself
++            }
++        )
++
++    # One INSERT statement run with every row (executemany), instead of
++    # building 10000 Asset objects that the session must track.
++    if rows:
++        db.execute(insert(Asset), rows)
+     db.commit()
+
++    parser.add_argument(
++        "--employees", type=int, default=1000, help="how many sample employees (default 1000)"
++    )
+-    parser.add_argument("--assets", type=int, default=100, help="how many assets (default 100)")
++    parser.add_argument("--assets", type=int, default=10000, help="how many assets (default 10000)")
 ```

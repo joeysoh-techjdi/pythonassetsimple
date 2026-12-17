@@ -258,7 +258,7 @@ section 3.
 | File | What it does | Main names |
 | --- | --- | --- |
 | `init_db.py` | Script, run once: creates the tables and the four triggers, and gives a new database the five default categories. Safe to run again. | `init_db()`, `TRIGGERS`, `DEFAULT_CATEGORIES` |
-| `seed.py` | Script, optional: adds sample locations and employees, then random assets. | `add_sample_data()`, `add_missing()`, `LOCATIONS`, `EMPLOYEES`, `CATALOG` |
+| `seed.py` | Script, optional: adds sample locations and employees, then random assets. | `add_sample_data()`, `add_missing()`, `employee_names()`, `LOCATIONS`, `FIRST_NAMES`, `LAST_NAMES`, `CATALOG` |
 | `tests/conftest.py` | Points the app at a temporary database before anything imports `database.py`, and gives each test a fresh database and a test client. | fixtures `fresh_db`, `client`, `holders` |
 | `tests/test_asgi.py` | Runs `asgi.py` with uvicorn on a real port. Tests the pages, the API, an MCP tool call, and the host name check. | fixture `site` and the `test_...` functions |
 | `tests/test_assets.py` | Tests the JSON API: add, edit, delete, sort and page, and each error status. Also checks that every page loads. | `post_asset()` and the `test_...` functions |
@@ -427,7 +427,7 @@ flowchart LR
     INIT --> NEW{"categories table<br/>already there?"}
     NEW -- no --> CREATE["create_all() makes the 4 tables, then the 4 triggers<br/>adds Laptop, Desktop, Monitor, Phone, Printer"]
     NEW -- yes --> KEEP["adds only missing tables and triggers<br/>the data is kept"]
-    CREATE --> SEED["python seed.py, optional<br/>10 locations, 20 employees, 100 assets"]
+    CREATE --> SEED["python seed.py, optional<br/>20 locations, 1000 employees, 10000 assets"]
     KEEP --> SEED
     SEED --> RUN["flask run --debug<br/>http://127.0.0.1:5000"]
     SYNC -. "init_db.py skipped" .-> ERR["flask run starts and pages load,<br/>but every API call fails: no such table: assets"]
@@ -1241,23 +1241,26 @@ stateDiagram-v2
 server is not involved: the script uses the SQLAlchemy session from
 `database.py` directly, not the services. Its `if __name__ == "__main__":`
 block reads the options with `argparse`, then calls `add_sample_data()`.
-Running it again adds more assets, but no duplicate locations or employees.
-With `--random-seed`, it makes the same data each time.
+Running it again adds more assets, but no duplicate locations or employees:
+the employee names come from a shuffle with a fixed seed, so they are the same
+on every run. With `--random-seed`, it makes the same assets each time.
+The assets go in with one bulk `insert(Asset)`, so 10000 take under a second.
 
 ```mermaid
 flowchart TB
-    CMD["python seed.py --assets 100 --random-seed 1"] --> SC["the __main__ block in seed.py<br/>argparse reads --assets and --random-seed"]
-    SC --> ADD["add_sample_data(100, 1)"]
-    ADD --> M1["add_missing(Location, LOCATIONS)<br/>add_missing(Employee, EMPLOYEES)<br/>only the names that are not there yet"]
+    CMD["python seed.py --employees 1000 --assets 10000 --random-seed 1"] --> SC["the __main__ block in seed.py<br/>argparse reads --employees, --assets and --random-seed"]
+    SC --> ADD["add_sample_data(1000, 10000, 1)"]
+    ADD --> M1["add_missing(Location, LOCATIONS)<br/>add_missing(Employee, employee_names(1000))<br/>only the names that are not there yet"]
     M1 --> FL["db.flush()<br/>sends the INSERTs, so the queries below see the new rows"]
     FL --> LOOP{"another asset<br/>to make?"}
     LOOP -- yes --> CAT["pick a random category"]
     CAT --> BR["a brand and model from CATALOG,<br/>or any brand from BRANDS"]
     BR --> HOLD["about 1 in 3: an employee<br/>otherwise: a location"]
     HOLD --> SER["a serial number like LAP-042817<br/>try again until it is unused"]
-    SER --> ADDA["db.add(Asset(...))"]
+    SER --> ADDA["rows.append({...})<br/>a plain dict, not an Asset object"]
     ADDA --> LOOP
-    LOOP -- no --> COMMIT["db.commit()<br/>one transaction for everything"]
+    LOOP -- no --> BULK["db.execute(insert(Asset), rows)<br/>one INSERT run with every row"]
+    BULK --> COMMIT["db.commit()<br/>one transaction for everything"]
 ```
 
 ## 25. MCP: from server start to a tool call
