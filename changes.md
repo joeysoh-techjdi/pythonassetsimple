@@ -23,6 +23,7 @@ Each link goes to the changes in that commit, oldest first.
 - [2f9f353 added asgi.py to serve Flask and the MCP server in one process on a web host, moved settings to config.py and .env](#2f9f353)
 - [08d9c27 seed adds 1000 employees and 10000 assets with a bulk insert, 20 locations, --employees option](#08d9c27)
 - [0970ddc database folder with sqlite.py and pg.py, picked from DATABASE_URL, postgres triggers and NOCASE collation, tests on either database](#0970ddc)
+- [Not committed yet](#not-committed)
 
 <a id="b9e0c37"></a>
 
@@ -1380,4 +1381,89 @@ case-sensitive stand-in), so they could not be run there.
 -only one table, so triggers in init_db.py check holder_id instead.
 +only one table, so triggers (database/sqlite.py, pg.py) check holder_id instead.
 +# SQLite has this collation built in; database/pg.py makes one for PostgreSQL.
+```
+
+<a id="not-committed"></a>
+
+## Not committed yet
+
+### seed.py resets the database before it adds sample data
+
+**Files:** `seed.py`, `README.md`
+
+**Why:** the user asked for `seed.py` to reset the database instead of
+adding to it: drop or truncate, then seed again.
+
+**How:** a new `reset_database()` drops every table with
+`Base.metadata.drop_all(engine)`, then calls `init_db()` to make them again.
+SQLAlchemy's `MetaData` knows every table that the models declare and their
+foreign keys, so `drop_all()` drops them in a safe order (`assets` before
+`categories`). It works on SQLite and PostgreSQL, which have no shared
+TRUNCATE. Dropping is better than `DELETE` because:
+
+- A table's triggers are dropped with it, and `init_db()` makes them again.
+- The ids start again at 1. SQLite and a PostgreSQL sequence do not reuse
+  ids after a `DELETE`.
+- `init_db()` adds the default categories again, so the script no longer
+  needs `python init_db.py` first.
+
+On PostgreSQL the `NOCASE` collation and the trigger functions are not part
+of any table, so they stay. `init_db()` uses `IF NOT EXISTS` and `CREATE OR
+REPLACE` for them, so running them again is safe.
+
+First, `db.remove()` closes the scoped session, so that no open transaction
+holds a table while it is dropped. The tables are empty after the reset, so
+the old "add only the missing names" code (`add_missing()`) and the query for
+serial numbers already in use are gone. The script reads the employee names
+before the reset, so a `--employees` value that is too big stops the script
+before any data is deleted. The README's commands and file list now say that
+the script deletes all data.
+
+Tried on a scratch SQLite file. Running it twice left only the second run's
+rows, starting at id 1. `--employees 9999` stopped with the error and kept
+the data. All 53 tests pass.
+
+```diff
+-from database import db
+-from models import Asset, Category, Employee, Location
++from database import db, engine
++from init_db import init_db
++from models import Asset, Base, Category, Employee, Location
+
+-def add_missing(model, names):
+-    """Add the names that are not in the table yet. Returns how many were added."""
+-    existing = {name.casefold() for name in db.scalars(select(model.name))}
+-    missing = [name for name in names if name.casefold() not in existing]
+-    db.add_all([model(name=name) for name in missing])
+-    return len(missing)
++def reset_database():
++    """Drop every table, then make them again, empty but for the default categories."""
++    db.remove()  # give back the session's connection, so no open transaction holds a table
++    Base.metadata.drop_all(engine)
++    init_db()
+
+ def add_sample_data(employee_count=1000, asset_count=10000, random_seed=None):
+     rng = random.Random(random_seed)
+-    locations_added = add_missing(Location, LOCATIONS)
+-    employees_added = add_missing(Employee, employee_names(employee_count))
++    names = employee_names(employee_count)  # before the reset: it raises if count is too big
++    reset_database()
++    db.add_all([Location(name=name) for name in LOCATIONS])
++    db.add_all([Employee(name=name) for name in names])
+     db.flush()
+-    categories = db.scalars(select(Category)).all()
+-    if not categories:
+-        raise ValueError("There are no categories. Add one first.")
++    categories = db.scalars(select(Category)).all()  # init_db() added the defaults
+-    taken = {serial.casefold() for serial in db.scalars(select(Asset.serial_number))}
++    taken = set()  # the serial numbers used so far: they must be unique
+ ...
+-    return locations_added, employees_added, asset_count
++    return len(LOCATIONS), employee_count, asset_count
+
+ # README.md
+-uv run python seed.py           # optional: sample data (--employees 1000 ...)
++uv run python seed.py           # optional: deletes all data, adds sample data (--employees 1000 ...)
+-seed.py         script: adds sample locations, employees and assets
++seed.py         script: deletes all data, then adds sample locations, employees and assets
 ```

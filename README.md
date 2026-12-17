@@ -17,7 +17,7 @@ With [uv](https://docs.astral.sh/uv/):
 uv sync
 copy .env.example .env          # once: your settings
 uv run python init_db.py        # once: creates the database
-uv run python seed.py           # optional: sample data (--employees 1000 --assets 10000 --random-seed N)
+uv run python seed.py           # optional: deletes all data, adds sample data (--employees 1000 --assets 10000 --random-seed N)
 uv run flask run --debug        # http://127.0.0.1:5000
 ```
 
@@ -252,7 +252,7 @@ schemas.py      Pydantic models for the API's bodies and the table's query strin
 brands.py       brand suggestions, most used first
 mcp_server.py   MCP server for Claude Desktop: its tools call the JSON API
 init_db.py      script: creates the tables, the triggers and the default categories
-seed.py         script: adds sample locations, employees and assets
+seed.py         script: deletes all data, then adds sample locations, employees and assets
 mermaid.md      diagrams of how the app works, and what every file does
 changes.md      every change, by commit: the code lines, why and how
 CLAUDE.md       instructions for Claude Code, such as keeping changes.md

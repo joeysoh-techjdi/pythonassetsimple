@@ -1,8 +1,10 @@
-"""Add sample data: run `python seed.py` after `python init_db.py`.
+"""Reset the database to sample data: run `python seed.py`.
 
-Adds the sample locations and employees that are missing, then random assets.
-Options: --employees N (default 1000), --assets N (default 10000), and
---random-seed N for the same assets each time.
+Deletes everything first: it drops every table, then runs init_db() to make
+them again with the triggers and the default categories. Then it adds the
+sample locations, employees and random assets. Options: --employees N
+(default 1000), --assets N (default 10000), and --random-seed N for the same
+assets each time.
 """
 
 import argparse
@@ -12,8 +14,9 @@ import re
 from sqlalchemy import insert, select
 
 from brands import BRANDS
-from database import db
-from models import Asset, Category, Employee, Location
+from database import db, engine
+from init_db import init_db
+from models import Asset, Base, Category, Employee, Location
 
 LOCATIONS = (
     "HQ Floor 1",
@@ -99,19 +102,23 @@ CATALOG = {
 }
 
 
-def add_missing(model, names):
-    """Add the names that are not in the table yet. Returns how many were added."""
-    existing = {name.casefold() for name in db.scalars(select(model.name))}
-    missing = [name for name in names if name.casefold() not in existing]
-    db.add_all([model(name=name) for name in missing])
-    return len(missing)
+def reset_database():
+    """Drop every table, then make them again, empty but for the default categories.
+
+    drop_all() drops the tables in the order their foreign keys need (assets
+    before categories), and a table's triggers go with it. A dropped table
+    also forgets its ids, so the new rows start again at id 1.
+    """
+    db.remove()  # give back the session's connection, so no open transaction holds a table
+    Base.metadata.drop_all(engine)
+    init_db()
 
 
 def employee_names(count):
     """The first count sample employee names, the same ones on every run.
 
-    The fixed seed mixes the names but keeps their order the same each time,
-    so running the script again finds them and adds no duplicates.
+    The fixed seed mixes the names, so the first count are not all "Aisha",
+    but keeps their order the same each time.
     """
     names = [f"{first} {last}" for first in FIRST_NAMES for last in LAST_NAMES]
     if count > len(names):
@@ -127,21 +134,22 @@ def serial_prefix(category_name):
 
 
 def add_sample_data(employee_count=1000, asset_count=10000, random_seed=None):
-    """Add the sample locations, employee_count employees, then asset_count random assets.
+    """Reset the database, then add the sample locations, employee_count
+    employees and asset_count random assets.
 
     Returns (locations added, employees added, assets added).
     """
     rng = random.Random(random_seed)
-    locations_added = add_missing(Location, LOCATIONS)
-    employees_added = add_missing(Employee, employee_names(employee_count))
+    names = employee_names(employee_count)  # before the reset: it raises if count is too big
+    reset_database()
+    db.add_all([Location(name=name) for name in LOCATIONS])
+    db.add_all([Employee(name=name) for name in names])
     db.flush()
 
-    categories = db.scalars(select(Category)).all()
-    if not categories:
-        raise ValueError("There are no categories. Add one first.")
+    categories = db.scalars(select(Category)).all()  # init_db() added the defaults
     location_ids = db.scalars(select(Location.id)).all()
     employee_ids = db.scalars(select(Employee.id)).all()
-    taken = {serial.casefold() for serial in db.scalars(select(Asset.serial_number))}
+    taken = set()  # the serial numbers used so far: they must be unique
 
     rows = []
     for _ in range(asset_count):
@@ -176,11 +184,13 @@ def add_sample_data(employee_count=1000, asset_count=10000, random_seed=None):
     if rows:
         db.execute(insert(Asset), rows)
     db.commit()
-    return locations_added, employees_added, asset_count
+    return len(LOCATIONS), employee_count, asset_count
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Add sample locations, employees and assets.")
+    parser = argparse.ArgumentParser(
+        description="Delete all data, then add sample locations, employees and assets."
+    )
     parser.add_argument(
         "--employees", type=int, default=1000, help="how many sample employees (default 1000)"
     )
@@ -197,4 +207,7 @@ if __name__ == "__main__":
         )
     except ValueError as exc:
         raise SystemExit(f"Error: {exc}") from None
-    print(f"Added {locations} locations, {employees} employees and {assets} assets.")
+    print(
+        f"Reset the database. Added {locations} locations, {employees} employees "
+        f"and {assets} assets."
+    )
