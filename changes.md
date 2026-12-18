@@ -25,6 +25,7 @@ Each link goes to the changes in that commit, oldest first.
 - [0970ddc database folder with sqlite.py and pg.py, picked from DATABASE_URL, postgres triggers and NOCASE collation, tests on either database](#0970ddc)
 - [51bc215 seed.py resets the database first: drops every table and runs init_db(), then adds the sample data](#51bc215)
 - [ac1984a mermaid.md section 26: one MCP tool call from Claude's POST to a Flask route, asgi.py and mcp_server.py docstrings name the path](#ac1984a)
+- [db6b95d filters for every column of the asset table and the admin lists: contains ignoring case, exact=true in the API, MCP list tools take the filters](#db6b95d)
 - [Not committed yet](#not-committed)
 
 <a id="b9e0c37"></a>
@@ -1574,9 +1575,9 @@ into the Flask app in the same process, with no network and no port.
 +    Claude ─streamable HTTP /mcp─▶ asgi.py ─▶ mcp_server.py ─in-process (httpx WSGITransport)─▶ api/
 ```
 
-<a id="not-committed"></a>
+<a id="db6b95d"></a>
 
-## Not committed yet
+## db6b95d filters for every column of the asset table and the admin lists: contains ignoring case, exact=true in the API, MCP list tools take the filters
 
 ### Filters for the asset table and the admin lists in the API: contains, or exact, ignoring case
 
@@ -1918,3 +1919,395 @@ The README's API table lists the filter parameters. mermaid.md names
 `query_args()` in place of `parse_query()`, adds `NameQuery`, the filter
 fields and the `Filter` type to the Pydantic diagram, and `LIKE_COLLATION`
 and `filter_conditions()` to the file table.
+
+<a id="not-committed"></a>
+
+## Not committed yet
+
+### mermaid.md section 22: filtering the tables, and the filters in the other sections
+
+**Files:** `mermaid.md`, `README.md`
+
+**Why:** mermaid.md named the filter code in a few tables but did not show
+how a filter works, and some sections still described the table without
+filters.
+
+**How:** a new section 22, "Filtering the tables", after sorting and paging.
+It has a table of each filter box, its query-string name and what it looks
+at; a sequence diagram from a key press to the table, with the 300 ms
+debounce, `history.replaceState()` and the request number; a flowchart from
+`ListQuery` through `filter_conditions()` and `text_filter()` to the SQL of
+each database, with the real SQL SQLAlchemy writes for one example; why it
+uses `icontains()`, `autoescape`, `COLLATE`, `lower()` on both sides for
+exact, and subqueries for category and holder; a sequence diagram of an
+answer that comes back late and is ignored; the `filters` and `query` fields
+side by side; and the admin list's filter. The old sections 22 to 26 are now
+23 to 27, with the links and the "section N" mentions that point to them,
+including the one in README.md. The other sections now mention the filters:
+section 1 (SQLAlchemy and Alpine features), 4 (`services/filters.py`), 5
+(its imports), 11 (the filter parameters of both list routes), 13 (the
+component's new fields and methods, and the `.debounce` modifier), 21 and
+23 (pointers to section 22). All 37 diagrams pass Mermaid's parser.
+
+### An exact toggle beside each filter: `<filter>_exact` in the API
+
+**Files:** `schemas.py`, `services/assets.py`, `api/assets.py`, `templates/assets/list.html`, `templates/admin/list.html`, `static/js/assets.js`, `static/js/admin.js`, `static/styles.css`, `tests/test_assets.py`
+
+**Why:** asked for a toggle beside each filter, labelled "exact": grey while
+off (contains), blue while on (the whole text, still ignoring case). Until
+now `exact` was one setting for the whole request, and the pages could not
+set it.
+
+**How:**
+
+- **Pydantic.** `ListQuery` gets one bool per filter: `serial_number_exact`,
+  `category_exact`, `brand_exact`, `holder_name_exact`,
+  `description_exact`. `exact` stays, and still makes every filter exact, so
+  the MCP tool and the earlier calls work as before. The answer repeats every
+  flag through `model_dump()`, as it does the filters.
+- **SQLAlchemy.** `filter_conditions()` passes each condition its own
+  `exact`: `query.exact or getattr(query, f"{name}_exact")`. The `matches()`
+  helper, which read the single `query.exact`, is gone; the lambdas call
+  `text_filter()` with the `exact` they are given.
+- **The admin lists** need no API change: `NameQuery` already had `exact`,
+  and the toggle sends it with the name.
+- **The toggle** is a `<button>` with `aria-pressed`. That attribute tells a
+  screen reader the button is on or off, and the CSS colours it blue by the
+  same attribute (`.exact-toggle[aria-pressed='true']`), so the state lives
+  in one place. `String(...)` makes Alpine write `"false"` rather than leave
+  the attribute out.
+- **The asset table** keeps the toggles in `filters` next to the text
+  (`brand_exact: false`), so `url()` puts a toggle in the address only while
+  it is on, and a reload or a shared link keeps it. `toggleExact()` flips one
+  and filters at once. Clear turns the toggles off too. `filtered`, which
+  picks the "no match" message, looks only at the text (`TEXT_FILTERS`): a
+  toggle with an empty box filters nothing.
+- **Layout.** Each filter cell is a `.filter` flex row: the box, then the
+  small buttons, stretched to the box's height.
+
+```diff
+# schemas.py
+-    exact: bool = False  # Pydantic reads "true", "false", "1", "0", "yes", "no"
++    serial_number_exact: bool = False
++    category_exact: bool = False
++    brand_exact: bool = False
++    holder_name_exact: bool = False
++    description_exact: bool = False
++    exact: bool = False  # every filter exact, whatever its own flag says
+
+# services/assets.py, filter_conditions()
+-    def matches(column, text):
+-        return text_filter(column, text, query.exact)
+-    def ids_named(model, text):
+-        return select(model.id).where(matches(model.name, text))
++    def ids_named(model, text, exact):
++        return select(model.id).where(text_filter(model.name, text, exact))
+-        "brand": lambda text: matches(Asset.brand, text),
++        "brand": lambda text, exact: text_filter(Asset.brand, text, exact),
+-    return [condition(text) for name, condition in filters.items() if (text := getattr(query, name))]
++    return [
++        condition(text, query.exact or getattr(query, f"{name}_exact"))
++        for name, condition in filters.items()
++        if (text := getattr(query, name))
++    ]
+
+# templates/assets/list.html, filter_cell()
++      <button type="button" class="filter-button exact-toggle" :aria-pressed="String(filters.{{ name }}_exact)"
++        @click="toggleExact('{{ name }}')" title="Match the whole text, not part of it">exact</button>
+
+# static/js/assets.js
+-const FILTERS = { serial_number: "", category: "", brand: "", holder_name: "", description: "" };
++const FILTERS = {
++  serial_number: "", serial_number_exact: false,
++  category: "", category_exact: false,
++  brand: "", brand_exact: false,
++  holder_name: "", holder_name_exact: false,
++  description: "", description_exact: false,
++};
++const TEXT_FILTERS = Object.keys(FILTERS).filter((name) => !name.endsWith("_exact"));
++    toggleExact(name) {
++      this.filters[`${name}_exact`] = !this.filters[`${name}_exact`];
++      this.applyFilters();
++    },
+     get filtered() {
+-      return Object.keys(FILTERS).some((name) => this.query[name]);
++      return TEXT_FILTERS.some((name) => this.query[name]);
+     },
+
+# templates/admin/list.html
++                <button type="button" class="filter-button exact-toggle" :aria-pressed="String(exact)"
++                  @click="exact = !exact; load()" title="Match the whole name, not part of it">exact</button>
+-              <button type="button" class="btn btn-small" x-show="filter" x-cloak @click="filter = ''; load()">Clear</button>
++              <button type="button" class="btn btn-small" x-show="filter || exact" x-cloak
++                @click="filter = ''; exact = false; load()">Clear</button>
+
+# static/js/admin.js
++    exact: false, // its exact toggle: the whole name, not part of it
+-      const query = new URLSearchParams({ name: this.filter });
++      const query = new URLSearchParams({ name: this.filter, exact: this.exact });
+
+# static/styles.css
++.filter {
++  display: flex;
++  align-items: stretch; /* the buttons as tall as the box */
++  gap: 0.25rem;
++}
++.exact-toggle[aria-pressed='true'] {
++  background: var(--primary);
++  border-color: var(--primary);
++  color: var(--primary-text);
++}
+```
+
+`test_exact_flag_for_one_filter` checks that `brand_exact` makes only the
+brand filter exact, that `exact` still makes every filter exact, and that the
+answer repeats the flags.
+
+### A ▾ list beside the Category, Brand and Held by filters
+
+**Files:** `templates/assets/list.html`, `static/js/assets.js`, `static/styles.css`
+
+**Why:** asked for a way to choose from a list as well as type: a button
+beside the box opens a list narrowed to what is typed, and choosing a name
+puts it in the box and filters. Chosen over a datalist (no arrow in Firefox,
+cannot be styled), a full combobox (much more code) and a dialog (hides the
+table).
+
+**How:**
+
+- **The Popover API.** The list is a `<div popover>`, and the ▾ button has
+  `popovertarget` naming it, so the browser opens and closes it with no
+  JavaScript, and closes it on Escape or a click outside. A popover is drawn
+  in the top layer, above the whole page. That is why it is used here: the
+  table sits in `.table-wrap`, which scrolls and cuts off anything that sticks
+  out, so a list placed in the header cell would be cut off.
+- **`placePicker()`** runs on the popover's `beforetoggle` event, just before
+  it opens. The browser centres a popover in the window, so this sets `top`,
+  `left` and `width` from the filter's `getBoundingClientRect()`, which
+  measures from the window as `position: fixed` does, and keeps the list
+  inside the window's right edge.
+- **The names** come from `GET /api/assets/options`, which `loadPickLists()`
+  fetches when the page opens, next to the table's own request. Held by has
+  two groups, Locations and Employees, and lists a name two employees share
+  once. The lists list every known name, as the asset form does, so a name
+  no asset uses finds nothing.
+- **`choices(name)`** keeps the names that contain the box's text, ignoring
+  case, at most `PICKER_LIMIT` (50), and counts the rest for a "N more: type
+  to narrow the list." line. Alpine calls it again whenever the box changes.
+- **`choose(name, choice)`** sets the box, closes the list with
+  `hidePopover()`, puts the focus back in the box, and calls
+  `applyFilters()`. The exact toggle stays as it is.
+- **One Jinja macro, `filter_cell(name, label, pick)`**, writes each filter
+  cell, with the ▾ list only where `pick` is true.
+- The ▾ is drawn with borders in CSS, like the sort arrows; the character
+  "▾" was a dot at that size.
+
+```diff
+# templates/assets/list.html
++{% macro filter_cell(name, label, pick=False) -%}
++  <th>
++    <div class="filter">
++      <input type="search" id="filter-{{ name }}" x-model="filters.{{ name }}" ...>
++      {% if pick %}
++        <button type="button" class="filter-button pick-button" popovertarget="pick-{{ name }}"
++          aria-label="{{ label }}: choose from a list" title="Choose from a list"></button>
++        <div popover id="pick-{{ name }}" class="picker" @beforetoggle="placePicker($event)">
++          <template x-for="group in choices('{{ name }}').groups" :key="group.label">
++            <div role="group" :aria-label="group.label || '{{ label }}'">
++              <p class="picker-group" x-show="group.label" x-text="group.label"></p>
++              <template x-for="choice in group.names" :key="choice">
++                <button type="button" class="picker-choice" x-text="choice"
++                  @click="choose('{{ name }}', choice)"></button>
++              </template>
++            </div>
++          </template>
++          <p class="picker-note" x-show="!choices('{{ name }}').groups.length">No matches.</p>
++          <p class="picker-note" x-show="choices('{{ name }}').hidden" ...></p>
++        </div>
++      {% endif %}
++      ...the exact toggle...
++{%- endmacro %}
+-            {% for name, label in [("serial_number", "Serial number"), ...] %}
+-              <th><input type="search" ...></th>
+-            {% endfor %}
++            {{ filter_cell("serial_number", "Serial number") }}
++            {{ filter_cell("category", "Category", pick=True) }}
++            {{ filter_cell("brand", "Brand", pick=True) }}
++            {{ filter_cell("holder_name", "Held by", pick=True) }}
++            {{ filter_cell("description", "Description") }}
+
+# static/js/assets.js
++const PICKER_LIMIT = 50;
++const PICKER_WIDTH = 240;
++    pickLists: { category: [], brand: [], holder_name: [] },
+     init() {
+       this.load();
++      this.loadPickLists();
+     },
++    async loadPickLists() {
++      const result = await api("GET", "/api/assets/options");
++      if (!result.ok) return;
++      const { categories, brands, locations, employees } = result.data;
++      const names = (items) => [...new Set(items.map((item) => item.name))];
++      this.pickLists = {
++        category: [{ label: "", names: names(categories) }],
++        brand: [{ label: "", names: brands }],
++        holder_name: [
++          { label: "Locations", names: names(locations) },
++          { label: "Employees", names: names(employees) },
++        ],
++      };
++    },
++    choices(name) {
++      const text = this.filters[name].trim().toLowerCase();
++      let room = PICKER_LIMIT;
++      let hidden = 0;
++      const groups = [];
++      for (const { label, names } of this.pickLists[name]) {
++        const found = names.filter((choice) => choice.toLowerCase().includes(text));
++        const shown = found.slice(0, room);
++        room -= shown.length;
++        hidden += found.length - shown.length;
++        if (shown.length) groups.push({ label, names: shown });
++      }
++      return { groups, hidden };
++    },
++    placePicker(event) {
++      if (event.newState !== "open") return;
++      const picker = event.target;
++      const box = picker.closest(".filter").getBoundingClientRect();
++      const width = Math.max(box.width, PICKER_WIDTH);
++      picker.style.width = `${width}px`;
++      picker.style.top = `${box.bottom + 4}px`;
++      picker.style.left = `${Math.max(8, Math.min(box.left, innerWidth - width - 8))}px`;
++    },
++    choose(name, choice) {
++      this.filters[name] = choice;
++      document.getElementById(`pick-${name}`).hidePopover();
++      document.getElementById(`filter-${name}`).focus();
++      this.applyFilters();
++    },
+
+# static/styles.css
++.picker {
++  position: fixed;
++  inset: auto;
++  margin: 0;
++  max-height: 18rem;
++  overflow: auto;
++  ...
++}
++.pick-button::after {
++  content: '';
++  border-left: 0.3rem solid transparent;
++  border-right: 0.3rem solid transparent;
++  border-top: 0.4rem solid currentColor;
++}
+```
+
+Checked in Chrome with Playwright: the list opens 4 px under its filter,
+narrows to the typed text, shows 50 names and "970 more" with an empty Held
+by box, closes on choosing (focus back in the box) and on Escape (focus back
+on ▾). The toggle turns blue, goes in the address as
+`holder_name_exact=true`, and survives a reload. No console errors.
+
+### README and mermaid.md describe the exact toggles and the ▾ lists
+
+**Files:** `README.md`, `mermaid.md`
+
+The README's API table names `<filter>_exact`. In mermaid.md, section 22
+gets two new parts, "The exact toggle" and "The ▾ lists" (with a flowchart
+from ▾ to the filtered table), and its table, answer example and admin
+diagram show the flags. Sections 1, 9, 11, 12 and 13 name the Popover API,
+the `_exact` fields, `filter_cell()`, and the component's new fields and
+methods. All 38 diagrams pass Mermaid's parser.
+
+### A × button inside each filter box
+
+**Files:** `templates/assets/list.html`, `templates/admin/list.html`, `static/js/assets.js`, `static/styles.css`, `mermaid.md`
+
+**Why:** asked for a clear button inside the text box, as "clear" or an "x".
+The boxes are `type="search"`, so Chrome already drew a small × of its own,
+but only on hover, and Firefox draws none.
+
+**How:**
+
+- **The button sits inside the box.** The box and the button are wrapped in
+  a `.filter-box` span with `position: relative`; the button is
+  `position: absolute` at the right end, centred with `top: 50%` and
+  `transform: translateY(-50%)`. The box's right padding (1.6rem) keeps
+  long text from running under the ×. The span, not the box, now takes the
+  flex space in the `.filter` row.
+- **Shown only while the box holds text:** `x-show="filters.brand"`. An
+  empty string is false in JavaScript, so the × disappears with the text.
+  `x-cloak` keeps it hidden until Alpine has started.
+- **`clearBox(name)`** empties that one box, leaves its exact toggle as it is,
+  puts the focus back in the box (the × the user clicked has just
+  disappeared, and the focus would otherwise drop to the page), and calls
+  `applyFilters()` at once, without the 300 ms wait.
+- **The admin list** does the same inline. It finds its box with Alpine's
+  `x-ref="filterBox"` and `$refs.filterBox`, which name an element inside
+  the component without an id.
+- **One × in every browser.** `::-webkit-search-cancel-button` with
+  `appearance: none` hides the × that Chrome and Safari add to search
+  boxes. Escape still empties a search box in Chrome.
+- mermaid.md section 22 gets a part "The × inside a box"; section 13 names
+  `clearBox()` and adds `x-ref` and `$refs` to its table of Alpine features.
+
+```diff
+# templates/assets/list.html, filter_cell()
+-      <input type="search" id="filter-{{ name }}" x-model="filters.{{ name }}" ...>
++      <span class="filter-box">
++        <input type="search" id="filter-{{ name }}" x-model="filters.{{ name }}" ...>
++        <button type="button" class="clear-button" x-show="filters.{{ name }}" x-cloak
++          @click="clearBox('{{ name }}')" aria-label="Clear the {{ label | lower }} filter"
++          title="Clear">×</button>
++      </span>
+
+# templates/admin/list.html
++                <span class="filter-box">
++                  <input type="search" x-model="filter" x-ref="filterBox" ...>
++                  <button type="button" class="clear-button" x-show="filter" x-cloak
++                    @click="filter = ''; load(); $refs.filterBox.focus()"
++                    aria-label="Clear the name filter" title="Clear">×</button>
++                </span>
+
+# static/js/assets.js
++    clearBox(name) {
++      this.filters[name] = "";
++      document.getElementById(`filter-${name}`).focus();
++      this.applyFilters();
++    },
+
+# static/styles.css
++.filter-box {
++  position: relative;
++  display: flex;
++  flex: 1 1 auto;
++  min-width: 5rem;
++}
+ .filter input {
+-  flex: 1 1 auto;
+-  min-width: 5rem;
+-  padding: 0.25rem 0.45rem;
++  min-width: 0;
++  padding: 0.25rem 1.6rem 0.25rem 0.45rem;
++.filter input::-webkit-search-cancel-button {
++  -webkit-appearance: none;
++  appearance: none;
++}
++.clear-button {
++  position: absolute;
++  top: 50%;
++  right: 0.25rem;
++  transform: translateY(-50%);
++  ...
++  color: var(--muted);
++  font-size: 1rem;
++}
+```
+
+Checked in Chrome with Playwright: the × shows only in boxes with text;
+clicking the Brand × empties that box, keeps the Held by filter
+(`/?holder_name=hq`), and leaves the focus in the box; the admin × brings
+back the whole list.

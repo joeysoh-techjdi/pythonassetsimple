@@ -26,11 +26,12 @@ needs a Mermaid preview extension, such as "Markdown Preview Mermaid Support".
 19. [Two people edit one asset: optimistic locking](#19-two-people-edit-one-asset-optimistic-locking)
 20. [Life of an object in the session](#20-life-of-an-object-in-the-session)
 21. [Sorting and paging the asset table](#21-sorting-and-paging-the-asset-table)
-22. [Admin pages](#22-admin-pages)
-23. [Brand autocomplete](#23-brand-autocomplete)
-24. [Sample data: seed.py](#24-sample-data-seedpy)
-25. [MCP: from server start to a tool call](#25-mcp-from-server-start-to-a-tool-call)
-26. [On a web host: asgi.py](#26-on-a-web-host-asgipy)
+22. [Filtering the tables](#22-filtering-the-tables)
+23. [Admin pages](#23-admin-pages)
+24. [Brand autocomplete](#24-brand-autocomplete)
+25. [Sample data: seed.py](#25-sample-data-seedpy)
+26. [MCP: from server start to a tool call](#26-mcp-from-server-start-to-a-tool-call)
+27. [On a web host: asgi.py](#27-on-a-web-host-asgipy)
     - [A tool call, from Claude to a Flask route](#a-tool-call-from-claude-to-a-flask-route)
 
 ## 1. Where each library is used
@@ -54,6 +55,7 @@ mindmap
       DeclarativeBase and Column
       ForeignKey and relationship
       select, scalars and get
+      where, icontains, collate, in_ and or_ for the table filters
       add, delete, commit and rollback
       version_id_col
       IntegrityError and StaleDataError
@@ -76,11 +78,13 @@ mindmap
     Alpine.js in static/js
       x-data components
       x-for, x-text, x-show, x-model
+      the debounce modifier on the filter boxes
       bound attributes and event handlers
       a store for the messages
     Plain JavaScript
       fetch in api.js
       sessionStorage in flash.js
+      the Popover API for the filter lists
       autocomplete.js
 ```
 
@@ -95,7 +99,7 @@ database without the web server. Claude Desktop reaches the same API
 through `mcp_server.py`, which it starts as a child process.
 
 On a web host, `asgi.py` puts the Flask app and the MCP tools in one process:
-see [section 26](#26-on-a-web-host-asgipy).
+see [section 27](#27-on-a-web-host-asgipy).
 
 ```mermaid
 flowchart LR
@@ -253,6 +257,7 @@ section 3.
 | `brands.py` | Services | The list of known brands, and the order the asset form suggests them in: most used first, then A to Z. | `BRANDS`, `ranked_brands()` |
 | `services/__init__.py` | Services | Marks `services/` as a package, and says what belongs in it. | |
 | `services/errors.py` | Services | The errors a service raises when it cannot do what was asked, each with its HTTP status. Turns Pydantic's errors into `{field: [messages]}`. | `ServiceError`, `NotFound`, `Invalid`, `Conflict`, `validate()`, `form_errors()` |
+| `services/filters.py` | Services | Turns one filter box into a SQL condition: contains or exact, ignoring case. Switches the column to `LIKE_COLLATION` first, because PostgreSQL refuses ILIKE on `NOCASE`. | `text_filter()` |
 | `services/assets.py` | Services | Everything about assets: one page of the table, filtered, the form's choices, add, edit and delete. Checks that the category and holder exist and that the version matches, and turns database errors into clear messages. | `list_assets()`, `filter_conditions()`, `form_options()`, `get_asset()`, `create_asset()`, `update_asset()`, `delete_asset()`, `asset_dict()`, `load_holders()` |
 | `services/lists.py` | Services | The admin lists (categories, employees, locations): list (filtered by name), add, rename and delete. `LISTS` holds what differs between the three. Refuses to delete an item that an asset still uses. | `LISTS`, `ListSpec`, `list_items()`, `get_item()`, `add_item()`, `rename_item()`, `delete_item()`, `assets_using()`, `all_rows()` |
 | `api/__init__.py` | API | Creates the `api` blueprint under `/api`. Turns every `ServiceError`, and Flask's own errors under `/api`, into a JSON error response. Reads a request's JSON body, and its query string as a Pydantic model. | `bp`, `service_error()`, `http_error()`, `http_error_messages()`, `HTTP_ERRORS`, `json_body()`, `query_args()` |
@@ -341,11 +346,12 @@ flowchart TB
         SERR["services/errors.py<br/>ServiceError, validate()"]
         SA["services/assets.py"]
         SL["services/lists.py<br/>LISTS"]
+        SF["services/filters.py<br/>text_filter()"]
     end
     SCHEMAS["schemas.py<br/>Pydantic models"]
     MODELS["models.py<br/>tables"]
     BRANDS["brands.py<br/>BRANDS, ranked_brands()"]
-    DATABASE["database/<br/>engine, db, DBError, get_error()<br/>from sqlite.py or pg.py"]
+    DATABASE["database/<br/>engine, db, DBError, get_error(), LIKE_COLLATION<br/>from sqlite.py or pg.py"]
     CONFIG["config.py<br/>settings from .env"]
     MCP["mcp_server.py<br/>MCP tools"]
     ASGI["asgi.py<br/>Flask and MCP in one app"]
@@ -385,6 +391,9 @@ flowchart TB
     SL --> SCHEMAS
     SL --> MODELS
     SL --> DATABASE
+    SA --> SF
+    SL --> SF
+    SF --> DATABASE
     INITPY --> MODELS
     INITPY --> DATABASE
     SEEDPY --> MODELS
@@ -639,7 +648,10 @@ classDiagram
         +page_size: int, 1 to 100, default 20
         +serial_number, category, brand: Filter
         +holder_name, description: Filter
-        +exact: bool, default false
+        +serial_number_exact, category_exact: bool
+        +brand_exact, holder_name_exact: bool
+        +description_exact: bool
+        +exact: bool, every filter, default false
     }
     class NameQuery {
         +name: Filter
@@ -782,7 +794,7 @@ service function of the same name.
 ```mermaid
 flowchart LR
     subgraph AssetsAPI["/api/assets"]
-        A1["GET /api/assets<br/>?sort, order, page, page_size"] --> S1["list_assets()"] --> J1["200: one page<br/>items, total, page, pages"]
+        A1["GET /api/assets<br/>?sort, order, page, page_size<br/>serial_number, category, brand,<br/>holder_name, description,<br/>each with its _exact, and exact"] --> S1["list_assets()"] --> J1["200: one page<br/>items, total, page, pages,<br/>and the query as it was used"]
         A2["GET /api/assets/options"] --> S2["form_options()"] --> J2["200: categories, locations,<br/>employees, brands"]
         A3["POST /api/assets"] --> S3["create_asset()"] --> J3["201: the asset<br/>or 409, 422"]
         A4["GET /api/assets/#lt;id#gt;"] --> S4["get_asset()"] --> J4["200: the asset<br/>or 404"]
@@ -790,7 +802,7 @@ flowchart LR
         A6["DELETE /api/assets/#lt;id#gt;?version=N"] --> S6["delete_asset()"] --> J6["200: the deleted asset<br/>or 404, 409"]
     end
     subgraph ListsAPI["/api/lists/#lt;list_name#gt;"]
-        L1["GET"] --> T1["list_items()"] --> K1["200: list settings and items"]
+        L1["GET ?name, exact"] --> T1["list_items()"] --> K1["200: list settings and items,<br/>name and exact"]
         L2["POST, body name"] --> T2["add_item()"] --> K2["201: the item<br/>or 409, 422"]
         L3["GET /#lt;id#gt;"] --> T3["get_item()"] --> K3["200: the item<br/>or 404"]
         L4["PUT /#lt;id#gt;, body name"] --> T4["rename_item()"] --> K4["200: the item<br/>or 404, 409, 422"]
@@ -821,7 +833,7 @@ flowchart TB
     BASE["base.html<br/>header, nav, messages, app.js<br/>blocks: title, head, tabs, content"]
     FORMH["_form.html<br/>macros: invalid(), field_errors(), form_errors()"]
     TABS["admin/_tabs.html<br/>Categories, Employees, Locations"]
-    LIST["assets/list.html<br/>x-data=assetTable"]
+    LIST["assets/list.html<br/>x-data=assetTable<br/>macro: filter_cell()"]
     AFORM["assets/form.html<br/>x-data=assetForm(asset_id)"]
     ALIST["admin/list.html<br/>x-data=adminList(slug, label)"]
     ARENAME["admin/form.html<br/>x-data=renameForm(slug, id, label)"]
@@ -859,13 +871,13 @@ the HTML that uses it. No code builds or changes HTML by hand.
 ```mermaid
 flowchart LR
     subgraph Component["assetTable() in static/js/assets.js"]
-        DATA["fields<br/>items, total, pages, query, loaded"]
-        METHODS["methods<br/>init(), load(), remove(asset),<br/>url(), sortUrl(), ariaSort()"]
+        DATA["fields<br/>items, total, pages, query, filters,<br/>pickLists, requests, loaded"]
+        METHODS["methods<br/>init(), load(), remove(asset),<br/>url(), sortUrl(), ariaSort(),<br/>applyFilters(), clearFilters(), clearBox(), toggleExact(),<br/>loadPickLists(), choices(), placePicker(), choose()"]
     end
     subgraph Page["assets/list.html"]
         XFOR["x-for=asset in items<br/>one table row per asset"]
         XBIND["x-text, :href, :aria-sort, x-show<br/>cell text, links, Loading and empty rows"]
-        CLICK["@click=remove(asset)<br/>the Delete button"]
+        CLICK["@click=remove(asset)<br/>the Delete button<br/>@input.debounce=applyFilters()<br/>a filter box"]
     end
     API["JSON API"]
 
@@ -886,12 +898,14 @@ The Alpine features this app uses:
 | `x-for` on a `<template>` | Repeats the template's element for each item in a list | table rows, select options |
 | `x-text` | Sets an element's text. Text, never HTML, so a name cannot inject a tag | table cells, messages |
 | `x-show` | Hides the element while the expression is false | Loading row, error messages |
-| `x-model` | Keeps a field and an input in step, both ways | every form field |
-| `:attr`, such as `:href` | Sets an attribute from an expression. `null` leaves it out | links, `aria-invalid`, `aria-sort`, `:disabled` on Save while `saving` |
+| `x-model` | Keeps a field and an input in step, both ways | every form field, the filter boxes |
+| `:attr`, such as `:href` | Sets an attribute from an expression. `null` leaves it out | links, `aria-invalid`, `aria-sort`, `aria-pressed` on the exact toggles, `:disabled` on Save while `saving` |
 | `@event`, such as `@click` | Runs code on an event. `@submit.prevent` also stops the normal form post | buttons, forms |
-| `x-cloak` | Hidden by `styles.css` until Alpine has set the element up | empty-table rows, errors |
+| `.debounce.300ms` on an `@event` | Waits until the event has stopped for 300 ms, then runs the code once | the filter boxes (section 22) |
+| `x-cloak` | Hidden by `styles.css` until Alpine has set the element up | empty-table rows, errors, the Clear button |
 | `$store.flash` | Data shared by every component on the page | messages (section 18) |
 | `$nextTick()` | Waits until Alpine has updated the HTML | the asset form, before choosing a select's value |
+| `x-ref` and `$refs` | `x-ref="filterBox"` names an element; `$refs.filterBox` is that element | the admin list's ×, to put the focus back in the box |
 
 ## 14. Opening a page, start to finish
 
@@ -1169,7 +1183,9 @@ stateDiagram-v2
     end note
 ```
 
-The component sends the page's query string to the API unchanged. The API
+The filters live in the same query string, and a sort or page link keeps
+them (section 22). The component sends the page's query string to the API
+unchanged. The API
 turns it into a `ListQuery`, and the service turns the `ListQuery` into one
 SQL query. Rows with the same brand or category stay in ID order, so no row
 shows up on two pages. The API answers with the sort and page it really
@@ -1185,7 +1201,257 @@ flowchart LR
     BIG["/?page=99"] --> LAST["page is past the last page:<br/>the service uses the last page and says so<br/>the address becomes /?page=2"]
 ```
 
-## 22. Admin pages
+## 22. Filtering the tables
+
+Each column of the asset table except ID has a filter box under its header,
+and each admin list has one under Name. A box finds the rows whose value
+contains its text, ignoring case: "dell" finds "Dell" and "Dell XPS". The
+**exact** toggle beside each box, grey while off and blue while on, makes
+that filter match the whole value instead, still ignoring case: "dell" then
+finds "Dell" but not "Dell XPS". Pydantic strips the text first, so " dell "
+counts as "dell", and an empty box is no filter. Category, Brand and Held by
+also have a ▾ button with a list of names to choose from.
+
+The API takes each toggle as `<filter>_exact=true`, such as `brand_exact`.
+It also takes `exact=true`, which makes every filter exact at once; the MCP
+tools `list_assets` and `list_items` pass that one on.
+
+| Box | Query string | What it looks at |
+| --- | --- | --- |
+| Serial number | `serial_number` | `assets.serial_number` |
+| Category | `category` | `categories.name`, through `assets.category_id` |
+| Brand | `brand` | `assets.brand` |
+| Held by | `holder_name` | `employees.name` or `locations.name`, through `holder_type` and `holder_id` |
+| Description | `description` | `assets.description`; an asset with none never matches |
+| Name (admin) | `name` on `/api/lists/<list>` | the list's `name` column |
+| exact toggle | `<filter>_exact`, such as `brand_exact`; `exact` on `/api/lists/<list>` | `true`, `1` or `yes`: that filter must match the whole text |
+| none | `exact` on `/api/assets` | every filter must match the whole text |
+
+Each query-string name is the name of the field in the asset's JSON that
+shows the value, such as `holder_name`. The API's answer repeats the query
+as it used it, under the same names: `{"brand": "dell", "brand_exact": true, "exact": false, ...}`.
+
+### From a key press to the table
+
+Typing does not send a request for each key. `x-model` puts each key in
+`filters.brand` at once, but `@input.debounce.300ms` calls `applyFilters()`
+only when the user has stopped typing for 300 ms. `applyFilters()` puts the
+filters in the address with `history.replaceState()`, which does not load
+the page again, so the box keeps the focus and Back does not step through
+each letter. Then `load()` sends the address's query string to the API, as
+it does for sorting and paging (section 21).
+
+```mermaid
+sequenceDiagram
+    actor U as User
+    participant B as assetTable in the browser
+    participant A as api/ (Flask)
+    participant SV as services/assets.py
+    participant D as Database
+
+    U->>B: types d, e, l, l in the Brand box
+    Note over B: x-model sets filters.brand at each key.<br/>@input.debounce.300ms waits for a 300 ms pause.
+    B->>B: applyFilters(): the address becomes /?brand=dell<br/>by history.replaceState(), and the page goes back to 1
+    B->>B: load(): requests goes from 3 to 4, this is load 4
+    B->>A: fetch GET /api/assets?brand=dell
+    A->>A: query_args(ListQuery) gives brand "dell", exact False
+    A->>SV: list_assets(query)
+    SV->>SV: filter_conditions(query): one condition, for brand
+    SV->>D: SELECT count(*) FROM assets WHERE (brand contains dell)
+    SV->>D: SELECT ... FROM assets WHERE (the same) ORDER BY id LIMIT 20
+    SV-->>A: items, total, page, pages, and the query: brand "dell" ...
+    A-->>B: 200, JSON
+    B->>B: 4 is still the newest load: set items, total, pages, query
+```
+
+### From a filter to SQL
+
+`filter_conditions()` in `services/assets.py` makes one condition for each
+box that has text. `select(...).where(*conditions)` joins them with AND, so
+an asset must match every box. With no conditions, `where()` adds no WHERE
+at all, so the same code gives the table without filters. The count uses the
+same conditions, so `total` and `pages` count only the assets that match. A
+filter is exact when its own flag, such as `brand_exact`, or `exact` is true.
+
+```mermaid
+flowchart TB
+    Q["ListQuery<br/>brand='dell', holder_name='ann', exact=False"] --> FC["filter_conditions(query)<br/>one condition for each box with text"]
+    FC --> WHICH{"which box?"}
+    WHICH -- "serial_number, brand, description" --> OWN["a column of assets<br/>text_filter(Asset.brand, 'dell', exact)"]
+    WHICH -- category --> CAT["a name in categories: a subquery<br/>Asset.category_id.in_(<br/>select(Category.id).where(text_filter(Category.name, ...)))"]
+    WHICH -- holder_name --> HOLD["a name in employees or locations<br/>or_(one subquery for each table in HOLDERS,<br/>each with its own holder_type)"]
+    OWN --> TF
+    CAT --> TF
+    HOLD --> TF
+    TF{"text_filter()<br/>in services/filters.py<br/>brand_exact or exact?"}
+    TF -- "no: contains" --> LIKE["column.collate(LIKE_COLLATION)<br/>.icontains(text, autoescape=True)"]
+    TF -- "yes" --> EQ["func.lower(column) == func.lower(text)"]
+    LIKE --> SQLITE["SQLite: lower(column COLLATE BINARY) LIKE ...<br/>LIKE_COLLATION from database/sqlite.py"]
+    LIKE --> PG["PostgreSQL: column COLLATE default ILIKE ...<br/>LIKE_COLLATION from database/pg.py"]
+```
+
+The count for `/?brand=dell&holder_name=ann`, as SQLAlchemy writes it for
+SQLite (the spaces are tidied here). `holder_id` alone cannot say which table
+it points to, so each subquery is paired with its `holder_type`:
+
+```sql
+SELECT count(*) FROM assets
+WHERE (lower(assets.brand COLLATE "BINARY") LIKE '%' || lower('dell') || '%' ESCAPE '/')
+  AND (assets.holder_type = 'employee' AND assets.holder_id IN (
+         SELECT employees.id FROM employees
+         WHERE lower(employees.name COLLATE "BINARY") LIKE '%' || lower('ann') || '%' ESCAPE '/')
+    OR assets.holder_type = 'location' AND assets.holder_id IN (
+         SELECT locations.id FROM locations
+         WHERE lower(locations.name COLLATE "BINARY") LIKE '%' || lower('ann') || '%' ESCAPE '/'))
+```
+
+On PostgreSQL the same filters are `(assets.brand COLLATE "default") ILIKE
+'%' || 'dell' || '%' ESCAPE '/'`, and so on. With `exact=true`, both
+databases get `lower(employees.name) = lower('ann')`.
+
+Why the SQL looks like this:
+
+- **`icontains()`** is SQLAlchemy's "contains, ignoring case". Each dialect
+  writes it in its own SQL: `lower(...) LIKE lower(...)` for SQLite, `ILIKE`
+  for PostgreSQL. `'%' || text || '%'` puts the text between LIKE's
+  "anything" wildcards.
+- **`autoescape=True`** puts `/` before any `%` or `_` in the text and adds
+  `ESCAPE '/'`, so a filter of "50%" finds "50%" and not every value that
+  starts with "50".
+- **`COLLATE`**. The `NOCASE` collation that `database/pg.py` makes for
+  PostgreSQL is nondeterministic, and PostgreSQL refuses ILIKE on it (and,
+  before version 18, LIKE). `collate(LIKE_COLLATION)` switches the column to
+  `"default"`, the database's own collation, for this comparison only.
+  SQLite's LIKE ignores the collation, so `"BINARY"` changes nothing there.
+  Each database module sets the name, as it sets the other names that differ
+  (section 5).
+- **Exact uses `lower()` on both sides**, so it ignores case whatever the
+  column's collation: `employees.name` has no `NOCASE`, because two people
+  can share a name.
+- **A subquery, not a join**, for category and holder. It keeps one row per
+  asset, and leaves the join that sorting by category adds (section 21) as
+  it is.
+
+### Answers that come back out of order
+
+Each pause in typing sends a load, and the Flask server can answer two
+requests at once, so an answer for "de" can arrive after the answer for
+"dell". `load()` numbers its requests in the `requests` field and keeps
+only the newest answer.
+
+```mermaid
+sequenceDiagram
+    participant B as assetTable
+    participant F as Flask
+    B->>F: load 1: GET /api/assets?brand=de
+    Note over B: the user types on, then pauses again
+    B->>F: load 2: GET /api/assets?brand=dell
+    F-->>B: the answer to load 2
+    B->>B: requests is 2, so this is the newest: show it
+    F-->>B: the answer to load 1, late
+    B->>B: requests is 2, not 1: ignore it
+```
+
+### What the boxes hold, and what the API used
+
+The component keeps the filters twice:
+
+| Field | Holds | Set by |
+| --- | --- | --- |
+| `filters` | the text in the boxes, as typed, and the exact toggles (`brand_exact` and so on) | `x-model` at each key, `toggleExact()`, `choose()`; from the API's answer on the first load only |
+| `query` | sort, order, page, page_size and the filters with their toggles, as the API used them (stripped) | `load()`, from each answer |
+
+If each answer set the boxes, the answer for "dell " would take the space
+away while the user is still typing "dell xps". So the boxes are set from the
+answer only once, when the page opens with filters in its address. `url()`
+uses the boxes, so the sort and page links keep the filters and toggles. A
+toggle goes in the address only while it is on (`brand_exact=true`), as
+`url()` leaves out every value that equals its default. "No assets match the
+filters." replaces "No assets yet." while `query` has a filter.
+
+### The × inside a box
+
+Each box has a × button at its right end, shown while the box holds text
+(`x-show="filters.brand"`). It empties that box only, keeps its exact
+toggle, filters at once, and puts the focus back in the box, since the ×
+disappears with the text (`clearBox()`; on the admin page, `$refs`). The
+box is `position: relative` and the × is `position: absolute` inside it, and
+the box's right padding keeps the text from running under the ×. Chrome and
+Safari draw their own × in a `type="search"` box; the CSS hides it
+(`::-webkit-search-cancel-button`), so every browser shows the same one.
+The Clear button under Actions still empties every box and turns every
+toggle off.
+
+### The exact toggle
+
+The toggle is a `<button>` with `aria-pressed`. `aria-pressed="true"` tells a
+screen reader that the button is on, and the CSS colours the button blue by
+the same attribute (`.exact-toggle[aria-pressed='true']`), so the state is
+kept in one place. A click runs `toggleExact('brand')`, which flips
+`filters.brand_exact` and calls `applyFilters()` at once: there is no typing
+to wait for.
+
+### The ▾ lists
+
+The ▾ button beside Category, Brand and Held by opens a list of names. The
+list shows the names that contain the box's text, so typing "an" and then
+clicking ▾ lists only the names with "an" in them. Clicking a name puts it
+in the box and filters at once. The exact toggle stays as it was: with it
+on, a chosen name finds that name only.
+
+- **The names** come from `GET /api/assets/options`, the asset form's
+  choices, loaded once next to the table (`loadPickLists()`): every category,
+  every brand (most used first), and the locations and the employees under
+  two headings. A name two employees share is listed once, since the filter
+  looks at names.
+- **`choices(name)`** filters those names by the box's text and shows at
+  most 50, so 1000 employees do not make an endless list. A last line says
+  how many more there are.
+- **The Popover API.** The list is a `<div popover>`, and the ▾ button has
+  `popovertarget` naming it. The browser opens and closes it with no
+  JavaScript, closes it on Escape or a click outside, and draws it in the
+  top layer, above everything on the page. This matters here: the table sits
+  in `.table-wrap`, which scrolls and cuts off what sticks out of it, so a
+  list placed inside the header cell would be cut off.
+- **`placePicker()`** runs on the popover's `beforetoggle` event, just before
+  it opens. A popover is drawn in the middle of the window, so this sets its
+  `top`, `left` and `width` from the filter's `getBoundingClientRect()`, and
+  moves it left if it would run off the window's right edge.
+- **`choose(name, choice)`** sets the box, closes the list with
+  `hidePopover()`, puts the focus back in the box, and calls
+  `applyFilters()`.
+
+```mermaid
+flowchart LR
+    TYPE["box: 'an'"] --> BTN["click ▾<br/>popovertarget=pick-holder_name"]
+    BTN --> BT["beforetoggle<br/>placePicker(): top, left, width<br/>from the filter's position"]
+    BT --> OPEN["the list opens in the top layer<br/>choices('holder_name'):<br/>Locations, Employees with 'an',<br/>at most 50"]
+    OPEN -- "click a name" --> CHOOSE["choose(): the box gets the name,<br/>hidePopover(), focus the box"]
+    CHOOSE --> APPLY["applyFilters()<br/>/?holder_name=Aisha+Tan"]
+    OPEN -- "Escape or a click outside" --> CLOSE["the browser closes it<br/>the box keeps its text"]
+```
+
+### The admin lists
+
+The admin list's box works the same way, with less: one box, `filter`, and
+its toggle, `exact`. `load()` sends them as `?name=...&exact=...` to
+`GET /api/lists/<list>`. There is no ▾ list: the table below already is the
+list. `URLSearchParams`
+encodes the text, so a name with spaces or `&` arrives as typed. The list is
+not paged and its filter is not kept in the address. `list_items()` in
+`services/lists.py` gives `text_filter()` the model's `name` column, and
+`all_rows(model, *conditions)` adds the condition to its query.
+
+```mermaid
+flowchart LR
+    BOX["Name box and exact toggle<br/>x-model=filter<br/>@input.debounce.300ms=load()"] --> GET["GET /api/lists/employees<br/>?name=ann&exact=false"]
+    GET --> NQ["query_args(NameQuery)<br/>name='ann', exact=False"]
+    NQ --> LI["list_items()<br/>text_filter(Employee.name, 'ann')"]
+    LI --> ROWS["all_rows(Employee, condition)<br/>WHERE name contains 'ann'<br/>ORDER BY lower(name), id"]
+    ROWS --> JSON["200: list, items, name, exact"]
+```
+
+## 23. Admin pages
 
 The categories, employees and locations pages share one set of page routes,
 API routes and service functions. The `LISTS` dictionary in
@@ -1194,7 +1460,8 @@ the Pydantic form, the labels and the maximum length. The page routes use it
 for the tabs, the titles, the input's `maxlength`, and a 404 for an unknown
 list. The services use it for the model and the form. A duplicate category or
 location name makes `commit()` raise `IntegrityError`, which shows "already
-exists" under the field.
+exists" under the field. The Name filter box above the rows works as the
+asset table's filters do (section 22).
 
 ```mermaid
 flowchart TB
@@ -1234,7 +1501,7 @@ flowchart LR
     SHOWERR --> RELOAD
 ```
 
-## 23. Brand autocomplete
+## 24. Brand autocomplete
 
 The server decides the order of the suggestions: the most used brands first,
 then A to Z. The asset form gets them from the API and Alpine puts them in
@@ -1276,7 +1543,7 @@ stateDiagram-v2
     Completing --> Typing : Tab, Right arrow or Enter keeps the completion
 ```
 
-## 24. Sample data: seed.py
+## 25. Sample data: seed.py
 
 `seed.py` is a script that you run yourself, like `init_db.py`. The web
 server is not involved: the script uses the SQLAlchemy session from
@@ -1304,7 +1571,7 @@ flowchart TB
     BULK --> COMMIT["db.commit()<br/>one transaction for everything"]
 ```
 
-## 25. MCP: from server start to a tool call
+## 26. MCP: from server start to a tool call
 
 `mcp_server.py` gives Claude 11 tools. Claude does not know them in advance:
 the harness asks the server for them each time it connects.
@@ -1641,9 +1908,9 @@ This timeout covers only the step from `mcp_server.py` to Flask. How long the
 harness waits for `mcp_server.py` is the harness's own setting.
 
 This timeout does not apply on a web host, where `asgi.py` calls Flask without
-a network (section 26).
+a network (section 27).
 
-## 26. On a web host: asgi.py
+## 27. On a web host: asgi.py
 
 A web host gives the app one port, so one process must answer for both Flask and
 MCP. They use different interfaces:
@@ -1777,7 +2044,7 @@ MCP session's task lives (step 5).
 
 #### 1. Claude's harness sends a POST
 
-The model answers with a `tool_use` block (section 25). The harness, here
+The model answers with a `tool_use` block (section 26). The harness, here
 claude.ai's servers, turns it into one HTTPS request:
 
 ```text
@@ -1908,7 +2175,7 @@ stream in a loop. It sees `"method": "tools/call"` and calls the handler that
 `MCPServer` registered for it, which finds the tool named `create_asset`.
 
 The SDK built a Pydantic model from the function's signature when
-`@server.tool()` ran (section 25). It now checks `arguments` against that
+`@server.tool()` ran (section 26). It now checks `arguments` against that
 model: `category_id` must be an int, `serial_number` a str, and so on.
 
 `create_asset` is a plain `def`, not `async def`. A plain function would stop

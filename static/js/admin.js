@@ -7,6 +7,7 @@ export function adminList(slug, label) {
     loaded: false,
     items: [],
     filter: "", // the Name filter box
+    exact: false, // its exact toggle: the whole name, not part of it
     filtered: false, // true when the table on screen is filtered
     requests: 0, // counts the loads, so an answer to an older one is ignored
     name: "", // the Add form's field
@@ -21,7 +22,7 @@ export function adminList(slug, label) {
      * so a name with & or spaces reaches the API as typed. */
     async load() {
       const request = ++this.requests;
-      const query = new URLSearchParams({ name: this.filter });
+      const query = new URLSearchParams({ name: this.filter, exact: this.exact });
       const result = await api("GET", `/api/lists/${slug}?${query}`);
       if (request !== this.requests) return; // a newer load is on its way
       if (!result.ok) {

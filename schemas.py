@@ -49,8 +49,9 @@ class ListQuery(BaseModel):
     """How the asset table is sorted and filtered, and which page it shows.
 
     Each filter is named after the field of the asset's JSON it looks at, and
-    finds the assets whose field contains the text, ignoring case. With exact,
-    the field must be the text, still ignoring case.
+    finds the assets whose field contains the text, ignoring case. With its
+    <name>_exact flag, the field must be the whole text, still ignoring case.
+    exact makes every filter exact.
     """
 
     sort: Literal["id", "brand", "category"] = "id"
@@ -62,7 +63,13 @@ class ListQuery(BaseModel):
     brand: Filter = ""
     holder_name: Filter = ""
     description: Filter = ""
-    exact: bool = False  # Pydantic reads "true", "false", "1", "0", "yes", "no"
+    # Pydantic reads "true", "false", "1", "0", "yes", "no" as bools.
+    serial_number_exact: bool = False
+    category_exact: bool = False
+    brand_exact: bool = False
+    holder_name_exact: bool = False
+    description_exact: bool = False
+    exact: bool = False  # every filter exact, whatever its own flag says
 
 
 class NameQuery(BaseModel):

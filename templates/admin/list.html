@@ -33,11 +33,22 @@
           <tr class="filter-row">
             <th class="col-id"></th>
             <th>
-              <input type="search" x-model="filter" @input.debounce.300ms="load()"
-                placeholder="Filter" aria-label="Filter by name" autocomplete="off">
+              <div class="filter">
+                <span class="filter-box">
+                  <input type="search" x-model="filter" x-ref="filterBox" @input.debounce.300ms="load()"
+                    placeholder="Filter" aria-label="Filter by name" autocomplete="off">
+                  {#- $refs.filterBox is the element with x-ref="filterBox": the box. #}
+                  <button type="button" class="clear-button" x-show="filter" x-cloak
+                    @click="filter = ''; load(); $refs.filterBox.focus()"
+                    aria-label="Clear the name filter" title="Clear">×</button>
+                </span>
+                <button type="button" class="filter-button exact-toggle" :aria-pressed="String(exact)"
+                  @click="exact = !exact; load()" title="Match the whole name, not part of it">exact</button>
+              </div>
             </th>
             <th class="col-actions">
-              <button type="button" class="btn btn-small" x-show="filter" x-cloak @click="filter = ''; load()">Clear</button>
+              <button type="button" class="btn btn-small" x-show="filter || exact" x-cloak
+                @click="filter = ''; exact = false; load()">Clear</button>
             </th>
           </tr>
         </thead>

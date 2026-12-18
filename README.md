@@ -140,7 +140,7 @@ browser ──GET /admin/employees──▶ web/        sends the HTML shell (pa
 
 | Method and path                      | Does                                         |
 |--------------------------------------|----------------------------------------------|
-| `GET /api/assets`                    | a page of assets: `?sort=&order=&page=&page_size=`, filters `serial_number=&category=&brand=&holder_name=&description=` (contains, ignoring case), `exact=true` for whole-text matches |
+| `GET /api/assets`                    | a page of assets: `?sort=&order=&page=&page_size=`, filters `serial_number=&category=&brand=&holder_name=&description=` (contains, ignoring case), `<filter>_exact=true` for a whole-text match on one filter, `exact=true` on all |
 | `GET /api/assets/options`            | categories, holders and brands for the form  |
 | `POST /api/assets`                   | add an asset                                 |
 | `GET /api/assets/<id>`               | one asset                                    |
@@ -222,7 +222,7 @@ asset app is not answering at ... Start it with: uv run flask run".
 The tools give the same answer if Flask is running but sends nothing for 10
 seconds. This limit is `timeout=10` in `mcp_server.py`. Flask can still finish
 the request after that, so check the data before you try a create, edit or
-delete again. [mermaid.md](mermaid.md#the-10-second-timeout), section 25,
+delete again. [mermaid.md](mermaid.md#the-10-second-timeout), section 26,
 explains the details.
 
 Calling `services/` directly would remove that need, and would suit an app

@@ -206,6 +206,8 @@ main {
 }
 
 .btn:focus-visible,
+.filter-button:focus-visible,
+.clear-button:focus-visible,
 input:focus-visible,
 select:focus-visible,
 a:focus-visible {
@@ -295,16 +297,165 @@ thead th {
   font-weight: normal;
 }
 
-.filter-row input {
+/* A filter: its box, then its small buttons (▾ and exact) in one line. */
+.filter {
+  display: flex;
+  align-items: stretch; /* the buttons as tall as the box */
+  gap: 0.25rem;
+}
+
+/* The box and its × button. position: relative lets the × sit inside the
+   box's right end; the box's right padding keeps the text clear of it. */
+.filter-box {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 5rem;
+}
+
+.filter input {
   width: 100%;
-  min-width: 6rem;
-  padding: 0.25rem 0.45rem;
+  min-width: 0;
+  padding: 0.25rem 1.6rem 0.25rem 0.45rem;
   font: inherit;
   font-size: 0.875rem;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);
   color: var(--text);
+}
+
+/* Chrome and Safari draw their own × in a search box: hide it, so there is
+   one × in every browser. */
+.filter input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.clear-button {
+  position: absolute;
+  top: 50%;
+  right: 0.25rem;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.25rem;
+  height: 1.25rem;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.clear-button:hover {
+  background: var(--surface-alt);
+  color: var(--text);
+}
+
+.filter-button {
+  flex: none;
+  padding: 0.2rem 0.4rem;
+  font: inherit;
+  font-size: 0.75rem;
+  line-height: 1.2;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.filter-button:hover {
+  background: var(--surface-alt);
+}
+
+/* The ▾ that opens a list, drawn with borders like the sort arrows. */
+.pick-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.6rem;
+}
+
+.pick-button::after {
+  content: '';
+  border-left: 0.3rem solid transparent;
+  border-right: 0.3rem solid transparent;
+  border-top: 0.4rem solid currentColor;
+}
+
+/* The exact toggle: grey while off (contains), blue while on (exact).
+   aria-pressed carries the state, so the colour and what a screen reader
+   says come from the same attribute. */
+.exact-toggle[aria-pressed='true'] {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-text);
+}
+
+.exact-toggle[aria-pressed='true']:hover {
+  background: var(--primary-hover);
+}
+
+/* A ▾ list. The browser shows a popover centred in the window (inset: 0,
+   margin: auto); placePicker() in assets.js sets top, left and width to put
+   it under its filter instead. */
+.picker {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  max-height: 18rem;
+  overflow: auto;
+  padding: 0.25rem 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.18);
+  font-weight: normal;
+}
+
+.picker-group {
+  margin: 0;
+  padding: 0.4rem 0.75rem 0.15rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.picker-choice {
+  display: block;
+  width: 100%;
+  padding: 0.3rem 0.75rem;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 0.875rem;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.picker-choice:hover,
+.picker-choice:focus-visible {
+  background: var(--surface-alt);
+}
+
+.picker-note {
+  margin: 0;
+  padding: 0.35rem 0.75rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+  white-space: normal;
 }
 
 tbody tr:nth-child(even) td {

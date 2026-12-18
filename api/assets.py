@@ -10,8 +10,8 @@ from services import assets
 @bp.get("/assets")
 def list_assets():
     """?sort, order, page, page_size; the filters serial_number, category,
-    brand, holder_name, description (contains, ignoring case); exact=true to
-    make every filter match the whole text."""
+    brand, holder_name, description (contains, ignoring case); <filter>_exact=true
+    to make that filter match the whole text, or exact=true for every filter."""
     return assets.list_assets(query_args(ListQuery))
 
 

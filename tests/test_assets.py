@@ -104,6 +104,20 @@ def test_exact_filter_is_the_whole_text_ignoring_case(client, holders):
     assert (r.json["exact"], r.json["total"]) == (False, 2)
 
 
+def test_exact_flag_for_one_filter(client, holders):
+    """brand_exact makes the brand filter exact; serial_number stays contains."""
+    post_asset(client, serial_number="SN1", brand="Dell")
+    post_asset(client, serial_number="SN2", brand="Dell XPS")
+    post_asset(client, serial_number="XX3", brand="Dell")
+    assert serials(client, "brand=dell&brand_exact=true&serial_number=sn") == ["SN1"]
+    assert serials(client, "brand=dell&serial_number=sn") == ["SN1", "SN2"]
+    # exact makes every filter exact: no serial number is just "sn".
+    assert serials(client, "brand=dell&serial_number=sn&exact=true") == []
+    # The answer repeats each flag, as the page's toggles need it.
+    r = client.get("/api/assets?brand=dell&brand_exact=1")
+    assert (r.json["brand_exact"], r.json["category_exact"]) == (True, False)
+
+
 def test_admin_list_filter(client, holders):
     client.post("/api/lists/employees", json={"name": "Joanne"})
     names = lambda query: [i["name"] for i in client.get(f"/api/lists/employees?{query}").json["items"]]

@@ -8,6 +8,50 @@
   <span class="btn btn-small" aria-disabled="true" x-show="!({{ enabled }})">{{ label }}</span>
 {%- endmacro %}
 
+{#- One filter cell: the box with its × (clear) button inside, a ▾ button
+    with a list of names to choose from (when pick is true), and the exact
+    toggle.
+    The list is a popover: the browser draws it on top of the page, so the
+    table's scroll box cannot cut it off, and closes it on Escape or a click
+    outside. popovertarget opens it with no JavaScript; placePicker() puts
+    it under the box. Typing filters 300 ms after the last key. #}
+{% macro filter_cell(name, label, pick=False) -%}
+  <th>
+    <div class="filter">
+      <span class="filter-box">
+        <input type="search" id="filter-{{ name }}" x-model="filters.{{ name }}"
+          @input.debounce.300ms="applyFilters()" placeholder="Filter"
+          aria-label="Filter by {{ label | lower }}" autocomplete="off">
+        <button type="button" class="clear-button" x-show="filters.{{ name }}" x-cloak
+          @click="clearBox('{{ name }}')" aria-label="Clear the {{ label | lower }} filter"
+          title="Clear">×</button>
+      </span>
+      {% if pick %}
+        <button type="button" class="filter-button pick-button" popovertarget="pick-{{ name }}"
+          aria-label="{{ label }}: choose from a list" title="Choose from a list"></button>
+        <div popover id="pick-{{ name }}" class="picker" @beforetoggle="placePicker($event)">
+          <template x-for="group in choices('{{ name }}').groups" :key="group.label">
+            <div role="group" :aria-label="group.label || '{{ label }}'">
+              <p class="picker-group" x-show="group.label" x-text="group.label"></p>
+              <template x-for="choice in group.names" :key="choice">
+                <button type="button" class="picker-choice" x-text="choice"
+                  @click="choose('{{ name }}', choice)"></button>
+              </template>
+            </div>
+          </template>
+          <p class="picker-note" x-show="!choices('{{ name }}').groups.length">No matches.</p>
+          <p class="picker-note" x-show="choices('{{ name }}').hidden"
+            x-text="`${choices('{{ name }}').hidden} more: type to narrow the list.`"></p>
+        </div>
+      {% endif %}
+      {#- aria-pressed makes it a toggle button for screen readers, and the
+          CSS colours it blue by the same attribute. #}
+      <button type="button" class="filter-button exact-toggle" :aria-pressed="String(filters.{{ name }}_exact)"
+        @click="toggleExact('{{ name }}')" title="Match the whole text, not part of it">exact</button>
+    </div>
+  </th>
+{%- endmacro %}
+
 {% block content %}
   <div x-data="assetTable">
     <div class="table-wrap">
@@ -27,18 +71,14 @@
             <th scope="col">Description</th>
             <th scope="col" class="col-actions">Actions</th>
           </tr>
-          {#- A filter box under each column but ID. Typing filters the table
-              300 ms after the last key, so each key does not send a request. #}
+          {#- A filter under each column but ID. #}
           <tr class="filter-row">
             <th class="col-id"></th>
-            {% for name, label in [("serial_number", "Serial number"), ("category", "Category"),
-                                   ("brand", "Brand"), ("holder_name", "Held by"),
-                                   ("description", "Description")] %}
-              <th>
-                <input type="search" x-model="filters.{{ name }}" @input.debounce.300ms="applyFilters()"
-                  placeholder="Filter" aria-label="Filter by {{ label | lower }}" autocomplete="off">
-              </th>
-            {% endfor %}
+            {{ filter_cell("serial_number", "Serial number") }}
+            {{ filter_cell("category", "Category", pick=True) }}
+            {{ filter_cell("brand", "Brand", pick=True) }}
+            {{ filter_cell("holder_name", "Held by", pick=True) }}
+            {{ filter_cell("description", "Description") }}
             <th class="col-actions">
               <button type="button" class="btn btn-small" x-show="hasFilters" x-cloak @click="clearFilters()">Clear</button>
             </th>

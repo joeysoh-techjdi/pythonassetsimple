@@ -61,29 +61,32 @@ def filter_conditions(query):
     ids whose name matches: category_id IN (SELECT id FROM categories WHERE
     ...). A holder is an employee or a location (models.py), so its filter
     looks in both tables, each for the assets with its holder_type.
+
+    Each filter is exact when its own flag (brand_exact) or exact says so.
     """
 
-    def matches(column, text):
-        return text_filter(column, text, query.exact)
+    def ids_named(model, text, exact):
+        return select(model.id).where(text_filter(model.name, text, exact))
 
-    def ids_named(model, text):
-        return select(model.id).where(matches(model.name, text))
-
-    def held_by(text):
+    def held_by(text, exact):
         return or_(*(
-            (Asset.holder_type == holder_type) & Asset.holder_id.in_(ids_named(model, text))
+            (Asset.holder_type == holder_type) & Asset.holder_id.in_(ids_named(model, text, exact))
             for holder_type, model in HOLDERS.items()
         ))
 
     filters = {
-        "serial_number": lambda text: matches(Asset.serial_number, text),
-        "category": lambda text: Asset.category_id.in_(ids_named(Category, text)),
-        "brand": lambda text: matches(Asset.brand, text),
+        "serial_number": lambda text, exact: text_filter(Asset.serial_number, text, exact),
+        "category": lambda text, exact: Asset.category_id.in_(ids_named(Category, text, exact)),
+        "brand": lambda text, exact: text_filter(Asset.brand, text, exact),
         "holder_name": held_by,
         # A NULL description contains nothing, so a description filter skips it.
-        "description": lambda text: matches(Asset.description, text),
+        "description": lambda text, exact: text_filter(Asset.description, text, exact),
     }
-    return [condition(text) for name, condition in filters.items() if (text := getattr(query, name))]
+    return [
+        condition(text, query.exact or getattr(query, f"{name}_exact"))
+        for name, condition in filters.items()
+        if (text := getattr(query, name))
+    ]
 
 
 def list_assets(query):
@@ -113,7 +116,7 @@ def list_assets(query):
     holders = load_holders(assets)
 
     return {
-        **query.model_dump(),  # sort, order, page_size, the filters and exact
+        **query.model_dump(),  # sort, order, page_size, the filters and their flags
         "items": [asset_dict(a, holders) for a in assets],
         "total": total,
         "page": page,

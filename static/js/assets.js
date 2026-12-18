@@ -1,9 +1,20 @@
 /* Alpine components for the asset pages. */
 import { api, errorsOf, errorText } from "./api.js";
 
-/* The filter boxes, named as the API's query string names them. */
-const FILTERS = { serial_number: "", category: "", brand: "", holder_name: "", description: "" };
+/* The filter boxes and their exact toggles, named as the API's query string
+ * names them. */
+const FILTERS = {
+  serial_number: "", serial_number_exact: false,
+  category: "", category_exact: false,
+  brand: "", brand_exact: false,
+  holder_name: "", holder_name_exact: false,
+  description: "", description_exact: false,
+};
+const TEXT_FILTERS = Object.keys(FILTERS).filter((name) => !name.endsWith("_exact"));
 const DEFAULTS = { sort: "id", order: "asc", page: 1, page_size: 20, ...FILTERS };
+
+const PICKER_LIMIT = 50; // the most names a ▾ list shows: 1000 employees are too many to read
+const PICKER_WIDTH = 240; // px: a ▾ list is at least this wide, or as wide as its filter
 
 /* The values of object for the keys of keys. */
 function pick(object, keys) {
@@ -18,13 +29,36 @@ export function assetTable() {
     loaded: false,
     query: { ...DEFAULTS }, // the table as the API last sent it
     filters: { ...FILTERS }, // what the filter boxes hold, as the user types
+    // The names each ▾ list offers, in groups: {label, names}.
+    pickLists: { category: [], brand: [], holder_name: [] },
     items: [],
     total: 0,
     pages: 1,
     requests: 0, // counts the loads, so an answer to an older one is ignored
 
     init() {
-      this.load(); // Alpine calls init() when it sets the component up
+      // Alpine calls init() when it sets the component up. The two requests
+      // go out together; neither waits for the other.
+      this.load();
+      this.loadPickLists();
+    },
+
+    /* The ▾ lists' names, from the same API as the asset form's choices.
+     * If it fails, the lists stay empty and the boxes still filter. */
+    async loadPickLists() {
+      const result = await api("GET", "/api/assets/options");
+      if (!result.ok) return;
+      const { categories, brands, locations, employees } = result.data;
+      // Two employees can share a name; the list shows it once.
+      const names = (items) => [...new Set(items.map((item) => item.name))];
+      this.pickLists = {
+        category: [{ label: "", names: names(categories) }],
+        brand: [{ label: "", names: brands }], // most used first
+        holder_name: [
+          { label: "Locations", names: names(locations) },
+          { label: "Employees", names: names(employees) },
+        ],
+      };
     },
 
     async load() {
@@ -60,14 +94,68 @@ export function assetTable() {
       this.applyFilters();
     },
 
-    /* True when a filter box holds text. */
+    /* The × inside a box: empties that box only, and filters at once. The
+     * focus goes back to the box, as the button disappears with the text. */
+    clearBox(name) {
+      this.filters[name] = "";
+      document.getElementById(`filter-${name}`).focus();
+      this.applyFilters();
+    },
+
+    /* The exact toggle beside a box: grey is contains, blue is exact. */
+    toggleExact(name) {
+      this.filters[`${name}_exact`] = !this.filters[`${name}_exact`];
+      this.applyFilters();
+    },
+
+    /* True when a box holds text or a toggle is on: Clear has work to do. */
     get hasFilters() {
-      return Object.values(this.filters).some((text) => text.trim());
+      return Object.values(this.filters).some((value) => (typeof value === "string" ? value.trim() : value));
     },
 
     /* True when the table on screen is filtered. */
     get filtered() {
-      return Object.keys(FILTERS).some((name) => this.query[name]);
+      return TEXT_FILTERS.some((name) => this.query[name]);
+    },
+
+    /* What a ▾ list shows: the names that contain the box's text, ignoring
+     * case, at most PICKER_LIMIT of them. groups leaves out empty groups;
+     * hidden counts the matches left out. */
+    choices(name) {
+      const text = this.filters[name].trim().toLowerCase();
+      let room = PICKER_LIMIT;
+      let hidden = 0;
+      const groups = [];
+      for (const { label, names } of this.pickLists[name]) {
+        const found = names.filter((choice) => choice.toLowerCase().includes(text));
+        const shown = found.slice(0, room);
+        room -= shown.length;
+        hidden += found.length - shown.length;
+        if (shown.length) groups.push({ label, names: shown });
+      }
+      return { groups, hidden };
+    },
+
+    /* Puts a ▾ list under its filter, just before the browser shows it. A
+     * popover sits in the top layer with position: fixed, so top and left are
+     * measured from the window, as getBoundingClientRect() measures. The
+     * list moves left if it would run off the window's right edge. */
+    placePicker(event) {
+      if (event.newState !== "open") return;
+      const picker = event.target;
+      const box = picker.closest(".filter").getBoundingClientRect();
+      const width = Math.max(box.width, PICKER_WIDTH);
+      picker.style.width = `${width}px`;
+      picker.style.top = `${box.bottom + 4}px`;
+      picker.style.left = `${Math.max(8, Math.min(box.left, innerWidth - width - 8))}px`;
+    },
+
+    /* A name chosen from a ▾ list replaces the box's text and filters at once. */
+    choose(name, choice) {
+      this.filters[name] = choice;
+      document.getElementById(`pick-${name}`).hidePopover();
+      document.getElementById(`filter-${name}`).focus();
+      this.applyFilters();
     },
 
     /* The table's address with some values changed. */
