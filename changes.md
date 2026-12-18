@@ -24,6 +24,7 @@ Each link goes to the changes in that commit, oldest first.
 - [08d9c27 seed adds 1000 employees and 10000 assets with a bulk insert, 20 locations, --employees option](#08d9c27)
 - [0970ddc database folder with sqlite.py and pg.py, picked from DATABASE_URL, postgres triggers and NOCASE collation, tests on either database](#0970ddc)
 - [51bc215 seed.py resets the database first: drops every table and runs init_db(), then adds the sample data](#51bc215)
+- [ac1984a mermaid.md section 26: one MCP tool call from Claude's POST to a Flask route, asgi.py and mcp_server.py docstrings name the path](#ac1984a)
 - [Not committed yet](#not-committed)
 
 <a id="b9e0c37"></a>
@@ -1471,9 +1472,9 @@ the data. All 53 tests pass.
 +seed.py         script: deletes all data, then adds sample locations, employees and assets
 ```
 
-<a id="not-committed"></a>
+<a id="ac1984a"></a>
 
-## Not committed yet
+## ac1984a mermaid.md section 26: one MCP tool call from Claude's POST to a Flask route, asgi.py and mcp_server.py docstrings name the path
 
 ### mermaid.md section 26: one tool call, from Claude's POST to a Flask route
 
@@ -1572,3 +1573,348 @@ into the Flask app in the same process, with no network and no port.
      Claude ─stdio─▶ mcp_server.py ─HTTP (httpx)─▶ api/
 +    Claude ─streamable HTTP /mcp─▶ asgi.py ─▶ mcp_server.py ─in-process (httpx WSGITransport)─▶ api/
 ```
+
+<a id="not-committed"></a>
+
+## Not committed yet
+
+### Filters for the asset table and the admin lists in the API: contains, or exact, ignoring case
+
+**Files:** `schemas.py`, `services/filters.py`, `services/assets.py`, `services/lists.py`, `api/__init__.py`, `api/assets.py`, `api/lists.py`, `database/__init__.py`, `database/sqlite.py`, `database/pg.py`, `tests/test_assets.py`
+
+**Why:** asked for a filter for every column the asset table and the admin
+lists show, except ID. Every filter finds the rows whose value contains the
+text, ignoring case. The API also takes `exact` (a bool, default false): then
+the value must be the whole text, still ignoring case, after the text is
+trimmed.
+
+**How:**
+
+- **Pydantic.** `ListQuery` gets five filter fields, each named after the
+  field of the asset's JSON that it looks at: `serial_number`, `category`,
+  `brand`, `holder_name` and `description`, and `exact: bool = False`. A new
+  `NameQuery` has `name` and `exact` for `GET /api/lists/<list>`. The filters
+  share one `Annotated` type, `Filter`, with `strip_whitespace=True`: Pydantic
+  trims the text before the service sees it, which is the "after trim" for
+  exact, and "   " becomes "", which means no filter. Pydantic also turns the
+  query string's `"true"`, `"1"` or `"yes"` into the bool `True`.
+- **One query-string parser.** `parse_query()` moved from `api/assets.py` to
+  `api/__init__.py` as `query_args(model)`, which takes the Pydantic model to
+  build, so both list routes use it. A bad value is still dropped field by
+  field: `?exact=maybe` gives contains, and keeps the other filters.
+- **SQLAlchemy, one condition per filter box** (`services/filters.py`,
+  `text_filter()`). Contains uses `column.icontains(text, autoescape=True)`:
+  SQLAlchemy writes `lower(column) LIKE '%' || lower(text) || '%'` on SQLite
+  and `column ILIKE '%' || text || '%'` on PostgreSQL. `autoescape=True`
+  escapes `%` and `_` in the text, so "50%" finds "50%" and not "50"
+  followed by anything. Exact is `lower(column) = lower(text)`.
+- **The NOCASE collation and LIKE.** PostgreSQL refuses ILIKE on a
+  nondeterministic collation such as the `NOCASE` that `database/pg.py`
+  makes. So contains first switches the column to `LIKE_COLLATION`:
+  `"default"` (the database's own collation) on PostgreSQL, and `"BINARY"` on
+  SQLite, where LIKE ignores the collation anyway. Each database module
+  defines the name, like the other names that differ between the two.
+- **Category and holder are names in other tables.** `filter_conditions()`
+  in `services/assets.py` gives them a subquery instead of a join:
+  `category_id IN (SELECT id FROM categories WHERE <name matches>)`. A holder
+  is an employee or a location, so the holder filter is an OR of two such
+  subqueries, each with its own `holder_type`. A subquery leaves the sort's
+  join on categories alone.
+- **`where(*conditions)`** with an empty list adds no WHERE, so the same code
+  serves the unfiltered table. The count uses the same conditions, so
+  `total` and `pages` count the matching assets.
+- **The answer repeats the query** with `**query.model_dump()`: sort, order,
+  page_size, each filter (trimmed) and exact, under the same names as the
+  query string. The page JavaScript reads them back from there.
+- `all_rows(model, *conditions)` in `services/lists.py` takes conditions, so
+  the admin list and the asset form's options share it.
+
+```diff
+# schemas.py
++Filter = Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)]
+ class ListQuery(BaseModel):
+     ...
+     page_size: int = Field(20, ge=1, le=100)
++    serial_number: Filter = ""
++    category: Filter = ""
++    brand: Filter = ""
++    holder_name: Filter = ""
++    description: Filter = ""
++    exact: bool = False  # Pydantic reads "true", "false", "1", "0", "yes", "no"
++
++class NameQuery(BaseModel):
++    name: Filter = ""
++    exact: bool = False
+
+# services/filters.py (new)
++def text_filter(column, text, exact=False):
++    if exact:
++        return func.lower(column) == func.lower(text)
++    return column.collate(LIKE_COLLATION).icontains(text, autoescape=True)
+
+# database/sqlite.py, database/pg.py
++LIKE_COLLATION = "BINARY"
++LIKE_COLLATION = "default"
+
+# services/assets.py
++def filter_conditions(query):
++    def matches(column, text):
++        return text_filter(column, text, query.exact)
++
++    def ids_named(model, text):
++        return select(model.id).where(matches(model.name, text))
++
++    def held_by(text):
++        return or_(*(
++            (Asset.holder_type == holder_type) & Asset.holder_id.in_(ids_named(model, text))
++            for holder_type, model in HOLDERS.items()
++        ))
++
++    filters = {
++        "serial_number": lambda text: matches(Asset.serial_number, text),
++        "category": lambda text: Asset.category_id.in_(ids_named(Category, text)),
++        "brand": lambda text: matches(Asset.brand, text),
++        "holder_name": held_by,
++        "description": lambda text: matches(Asset.description, text),
++    }
++    return [condition(text) for name, condition in filters.items() if (text := getattr(query, name))]
+
+ def list_assets(query):
+-    total = db.scalar(select(func.count()).select_from(Asset))
++    conditions = filter_conditions(query)
++    total = db.scalar(select(func.count()).select_from(Asset).where(*conditions))
+ ...
+-    stmt = select(Asset).options(selectinload(Asset.category))
++    stmt = select(Asset).where(*conditions).options(selectinload(Asset.category))
+ ...
+     return {
++        **query.model_dump(),  # sort, order, page_size, the filters and exact
+         "items": [asset_dict(a, holders) for a in assets],
+         "total": total,
+         "page": page,
+         "pages": pages,
+-        "page_size": query.page_size,
+-        "sort": query.sort,
+-        "order": query.order,
+     }
+
+# services/lists.py
+-def all_rows(model):
+-    return db.scalars(select(model).order_by(func.lower(model.name), model.id)).all()
++def all_rows(model, *conditions):
++    stmt = select(model).where(*conditions).order_by(func.lower(model.name), model.id)
++    return db.scalars(stmt).all()
+
+-def list_items(list_name):
++def list_items(list_name, query=None):
+     spec = get_spec(list_name)
+-    return {"list": spec_dict(spec), "items": [item_dict(i) for i in all_rows(spec.model)]}
++    query = query or NameQuery()
++    conditions = [text_filter(spec.model.name, query.name, query.exact)] if query.name else []
++    return {
++        **query.model_dump(),  # name and exact, as the API understood them
++        "list": spec_dict(spec),
++        "items": [item_dict(i) for i in all_rows(spec.model, *conditions)],
++    }
+
+# api/__init__.py (was parse_query() in api/assets.py)
++def query_args(model):
++    values = request.args.to_dict()
++    try:
++        return model.model_validate(values)
++    except ValidationError as exc:
++        bad = {error["loc"][0] for error in exc.errors()}
++        return model.model_validate({k: v for k, v in values.items() if k not in bad})
+
+# api/assets.py, api/lists.py
+-    return assets.list_assets(parse_query(request.args))
++    return assets.list_assets(query_args(ListQuery))
+-    return lists.list_items(list_name)
++    return lists.list_items(list_name, query_args(NameQuery))
+```
+
+The tests check contains and exact on every column, `%` and `_` as plain
+characters, two filters at once, a trimmed exact, a bad `exact`, and the
+admin list's name filter: `test_filters_find_text_anywhere_ignoring_case`,
+`test_exact_filter_is_the_whole_text_ignoring_case`, `test_admin_list_filter`.
+They ran on SQLite. No PostgreSQL server was at hand, so the PostgreSQL SQL
+was only compiled and read (`(assets.brand COLLATE "default") ILIKE ...`),
+not run.
+
+### Filter boxes under the column headers of the asset table and the admin lists
+
+**Files:** `templates/assets/list.html`, `templates/admin/list.html`, `static/js/assets.js`, `static/js/admin.js`, `static/styles.css`
+
+**Why:** the filters from the entry above, on the pages. The pages always
+use contains; `exact` is for API callers only.
+
+**How:**
+
+- **A second header row** holds a search box under each column but ID, and
+  a Clear button under Actions that shows while a box holds text.
+  `x-model` keeps `filters.<name>` in step with the box at every key, and
+  `@input.debounce.300ms` calls `applyFilters()` only after the user stops
+  typing for 300 ms, so typing "dell" sends one request, not four.
+- **The asset table keeps its filters in the address**, as it does sort and
+  page: they are in `DEFAULTS`, so `url()` writes the ones that are not
+  empty. `applyFilters()` writes the new address with
+  `history.replaceState()` and calls `load()`, which sends `location.search`
+  to the API. The page is not loaded again, so the box keeps the focus, and
+  Back does not step through every letter. Every filter change goes back to
+  page 1.
+- **Two copies of the filters.** `query` is what the API last answered
+  (trimmed); `filters` is what the boxes hold. The boxes are filled from the
+  API's answer only on the first load, so the answer to "dell " does not take
+  the space away while the user is still typing. `url()` uses the boxes, so
+  the sort and page links keep the filters.
+- **Out-of-order answers.** `load()` numbers each request (`requests`) and
+  drops an answer that is not the newest, so a slow answer for "de" cannot
+  replace the table for "dell".
+- **The admin list** has one box, `filter`, sent as `?name=` with
+  `URLSearchParams`, which encodes spaces and `&`. It is not kept in the
+  address. Its rows are not paged, and Add and Delete keep the filter.
+- "No assets match the filters." replaces "No assets yet." while the table
+  is filtered, and the same for the admin lists.
+- **Sticky head.** `position: sticky` moved from `thead th` to `thead`: two
+  rows that each stick at `top: 0` would sit on each other.
+
+```diff
+# templates/assets/list.html
++          <tr class="filter-row">
++            <th class="col-id"></th>
++            {% for name, label in [("serial_number", "Serial number"), ("category", "Category"),
++                                   ("brand", "Brand"), ("holder_name", "Held by"),
++                                   ("description", "Description")] %}
++              <th>
++                <input type="search" x-model="filters.{{ name }}" @input.debounce.300ms="applyFilters()"
++                  placeholder="Filter" aria-label="Filter by {{ label | lower }}" autocomplete="off">
++              </th>
++            {% endfor %}
++            <th class="col-actions">
++              <button type="button" class="btn btn-small" x-show="hasFilters" x-cloak @click="clearFilters()">Clear</button>
++            </th>
++          </tr>
+-            <td colspan="7" class="message-row">No assets yet.</td>
++            <td colspan="7" class="message-row"
++              x-text="filtered ? 'No assets match the filters.' : 'No assets yet.'"></td>
+
+# static/js/assets.js
+-const DEFAULTS = { sort: "id", order: "asc", page: 1, page_size: 20 };
++const FILTERS = { serial_number: "", category: "", brand: "", holder_name: "", description: "" };
++const DEFAULTS = { sort: "id", order: "asc", page: 1, page_size: 20, ...FILTERS };
++function pick(object, keys) {
++  return Object.fromEntries(Object.keys(keys).map((key) => [key, object[key]]));
++}
+ ...
++    filters: { ...FILTERS }, // what the filter boxes hold, as the user types
++    requests: 0, // counts the loads, so an answer to an older one is ignored
+     async load() {
++      const request = ++this.requests;
+       const result = await api("GET", `/api/assets${location.search}`);
++      if (request !== this.requests) return;
+ ...
+-      const { items, total, pages, sort, order, page, page_size } = result.data;
++      const { items, total, pages } = result.data;
++      if (!this.loaded) this.filters = pick(result.data, FILTERS);
+       Object.assign(this, { items, total, pages, loaded: true });
+-      this.query = { sort, order, page, page_size };
++      this.query = pick(result.data, DEFAULTS);
+ ...
++    applyFilters() {
++      history.replaceState(null, "", this.url({ page: 1 }));
++      this.load();
++    },
++    clearFilters() {
++      this.filters = { ...FILTERS };
++      this.applyFilters();
++    },
++    get hasFilters() {
++      return Object.values(this.filters).some((text) => text.trim());
++    },
++    get filtered() {
++      return Object.keys(FILTERS).some((name) => this.query[name]);
++    },
+     url(changes = {}) {
+-      const values = { ...this.query, ...changes };
++      const values = { ...this.query, ...this.filters, ...changes };
+
+# templates/admin/list.html
++              <input type="search" x-model="filter" @input.debounce.300ms="load()"
++                placeholder="Filter" aria-label="Filter by name" autocomplete="off">
++              <button type="button" class="btn btn-small" x-show="filter" x-cloak @click="filter = ''; load()">Clear</button>
+
+# static/js/admin.js
++    filter: "", // the Name filter box
++    filtered: false, // true when the table on screen is filtered
++    requests: 0,
+     async load() {
+-      const result = await api("GET", `/api/lists/${slug}`);
++      const request = ++this.requests;
++      const query = new URLSearchParams({ name: this.filter });
++      const result = await api("GET", `/api/lists/${slug}?${query}`);
++      if (request !== this.requests) return; // a newer load is on its way
+ ...
++      this.filtered = Boolean(result.data.name); // the API's name is stripped
+
+# static/styles.css
+-thead th {
++thead {
+   position: sticky;
+   top: 0;
+   z-index: 1;
++}
++
++thead th {
+   background: var(--header-bg);
++.filter-row input {
++  width: 100%;
++  min-width: 6rem;
++  ...
++}
+```
+
+### MCP tools list_assets and list_items take the filters
+
+**Files:** `mcp_server.py`, `tests/test_mcp_server.py`
+
+**Why:** the MCP server is one more client of the API, so Claude can find
+assets the way the table does: "which laptops does Ann have?" is one call.
+
+**How:** `list_assets` takes the five filters and `exact`, `list_items` takes
+`name` and `exact`, each with a default, so the input schema the MCP SDK
+builds from the type hints marks them optional. They go to the API as query
+parameters; httpx writes `True` as `true`, which Pydantic reads back as a
+bool. An empty filter goes as `name=`, which the API treats as no filter.
+
+```diff
+ def list_assets(
+     ...
+     page_size: int = 20,
++    serial_number: str = "",
++    category: str = "",
++    brand: str = "",
++    holder_name: str = "",
++    description: str = "",
++    exact: bool = False,
+ ) -> dict:
+-    params = {"sort": sort, "order": order, "page": page, "page_size": page_size}
++    params = {"sort": sort, "order": order, "page": page, "page_size": page_size,
++              "serial_number": serial_number, "category": category, "brand": brand,
++              "holder_name": holder_name, "description": description, "exact": exact}
+
+-def list_items(list_name: ListName) -> dict:
+-    return call("GET", f"/lists/{list_name}")
++def list_items(list_name: ListName, name: str = "", exact: bool = False) -> dict:
++    return call("GET", f"/lists/{list_name}", params={"name": name, "exact": exact})
+```
+
+`test_find_assets_with_filters` calls both tools through an MCP client.
+
+### README and mermaid.md describe the filters
+
+**Files:** `README.md`, `mermaid.md`
+
+The README's API table lists the filter parameters. mermaid.md names
+`query_args()` in place of `parse_query()`, adds `NameQuery`, the filter
+fields and the `Filter` type to the Pydantic diagram, and `LIKE_COLLATION`
+and `filter_conditions()` to the file table.

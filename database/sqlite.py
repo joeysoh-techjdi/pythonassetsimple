@@ -37,6 +37,11 @@ def get_error(exc):
     return CODES.get(code)
 
 
+# The collation the table filters use for "contains" (services/filters.py).
+# SQLite's LIKE ignores the column's collation and already ignores case (for
+# A to Z), so BINARY, SQLite's plain default, changes nothing here.
+LIKE_COLLATION = "BINARY"
+
 # SQLite has a NOCASE collation of its own (models.py), so nothing is needed
 # before the tables. pg.py creates one here.
 BEFORE_TABLES = ()

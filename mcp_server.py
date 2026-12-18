@@ -101,10 +101,23 @@ def list_assets(
     order: Literal["asc", "desc"] = "asc",
     page: int = 1,
     page_size: int = 20,
+    serial_number: str = "",
+    category: str = "",
+    brand: str = "",
+    holder_name: str = "",
+    description: str = "",
+    exact: bool = False,
 ) -> dict:
     """One page of the asset table (page_size 1 to 100). The result has items,
-    total, page and pages: call again with the next page to see more. Invalid parameters are dropped by the API."""
-    params = {"sort": sort, "order": order, "page": page, "page_size": page_size}
+    total, page and pages: call again with the next page to see more. Invalid parameters are dropped by the API.
+
+    serial_number, category, brand, holder_name and description filter the
+    table: each finds the assets whose field contains the text, ignoring case.
+    With exact, the field must be the whole text, still ignoring case. An
+    empty filter is no filter."""
+    params = {"sort": sort, "order": order, "page": page, "page_size": page_size,
+              "serial_number": serial_number, "category": category, "brand": brand,
+              "holder_name": holder_name, "description": description, "exact": exact}
     return call("GET", "/assets", params=params)
 
 
@@ -165,9 +178,10 @@ def delete_asset(asset_id: int, version: int) -> dict:
 
 
 @server.tool(annotations=READ)
-def list_items(list_name: ListName) -> dict:
-    """Every category, employee or location, A to Z."""
-    return call("GET", f"/lists/{list_name}")
+def list_items(list_name: ListName, name: str = "", exact: bool = False) -> dict:
+    """Every category, employee or location, A to Z. name keeps the items whose
+    name contains it, ignoring case; with exact, whose name is it."""
+    return call("GET", f"/lists/{list_name}", params={"name": name, "exact": exact})
 
 
 @server.tool(annotations=READ)

@@ -9,6 +9,7 @@ a crash (500), come back in the same shape.
 """
 
 from flask import Blueprint, request
+from pydantic import ValidationError
 from werkzeug.exceptions import HTTPException
 
 from services.errors import Invalid, ServiceError
@@ -57,6 +58,20 @@ def json_body():
     if not isinstance(body, dict):
         raise Invalid("Send a JSON object.")
     return body
+
+
+def query_args(model):
+    """The request's query string as model, a Pydantic model such as ListQuery.
+
+    A bad value gives that field's default, and keeps the good ones: with
+    ?sort=brand&page=abc the table is still sorted by brand.
+    """
+    values = request.args.to_dict()
+    try:
+        return model.model_validate(values)
+    except ValidationError as exc:
+        bad = {error["loc"][0] for error in exc.errors()}
+        return model.model_validate({k: v for k, v in values.items() if k not in bad})
 
 
 from api import assets, lists  # noqa: E402, F401  (they add their routes to bp)

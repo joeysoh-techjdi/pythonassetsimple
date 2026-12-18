@@ -6,6 +6,9 @@ export function adminList(slug, label) {
   return {
     loaded: false,
     items: [],
+    filter: "", // the Name filter box
+    filtered: false, // true when the table on screen is filtered
+    requests: 0, // counts the loads, so an answer to an older one is ignored
     name: "", // the Add form's field
     errors: {},
     saving: false, // true while an Add is on its way, so a double click sends one
@@ -14,13 +17,19 @@ export function adminList(slug, label) {
       this.load();
     },
 
+    /* The list, filtered by the Name box. URLSearchParams encodes the text,
+     * so a name with & or spaces reaches the API as typed. */
     async load() {
-      const result = await api("GET", `/api/lists/${slug}`);
+      const request = ++this.requests;
+      const query = new URLSearchParams({ name: this.filter });
+      const result = await api("GET", `/api/lists/${slug}?${query}`);
+      if (request !== this.requests) return; // a newer load is on its way
       if (!result.ok) {
         this.$store.flash.show(errorText(result), "error");
         return;
       }
       this.items = result.data.items;
+      this.filtered = Boolean(result.data.name); // the API's name is stripped
       this.loaded = true;
     },
 

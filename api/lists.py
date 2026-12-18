@@ -1,12 +1,15 @@
 """/api/lists/<categories|employees|locations>: add, rename and delete."""
 
-from api import bp, json_body
+from api import bp, json_body, query_args
+from schemas import NameQuery
 from services import lists
 
 
 @bp.get("/lists/<list_name>")
 def list_items(list_name):
-    return lists.list_items(list_name)
+    """?name: the items whose name contains it, ignoring case; exact=true for
+    the items whose name is it."""
+    return lists.list_items(list_name, query_args(NameQuery))
 
 
 @bp.post("/lists/<list_name>")

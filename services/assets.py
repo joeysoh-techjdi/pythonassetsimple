@@ -2,7 +2,7 @@
 
 import math
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 from sqlalchemy.orm.exc import StaleDataError
@@ -12,6 +12,7 @@ from database import DBError, db, get_error
 from models import HOLDERS, Asset, Category, Employee, Location
 from schemas import AssetForm
 from services.errors import Conflict, Invalid, NotFound, validate
+from services.filters import text_filter
 from services.lists import all_rows, item_dict
 
 CHANGED = "Someone else changed this asset after you opened it."
@@ -52,17 +53,53 @@ def asset_dict(asset, holders=None):
     }
 
 
-def list_assets(query):
-    """One page of the table, sorted as query (a schemas.ListQuery) says.
+def filter_conditions(query):
+    """The WHERE conditions for the filter boxes the query fills in.
 
-    A page past the end gives the last page; the result says which page it is.
+    Serial number, brand and description are columns of assets. Category and
+    holder are names in other tables, so those filters ask a subquery for the
+    ids whose name matches: category_id IN (SELECT id FROM categories WHERE
+    ...). A holder is an employee or a location (models.py), so its filter
+    looks in both tables, each for the assets with its holder_type.
     """
-    total = db.scalar(select(func.count()).select_from(Asset))
+
+    def matches(column, text):
+        return text_filter(column, text, query.exact)
+
+    def ids_named(model, text):
+        return select(model.id).where(matches(model.name, text))
+
+    def held_by(text):
+        return or_(*(
+            (Asset.holder_type == holder_type) & Asset.holder_id.in_(ids_named(model, text))
+            for holder_type, model in HOLDERS.items()
+        ))
+
+    filters = {
+        "serial_number": lambda text: matches(Asset.serial_number, text),
+        "category": lambda text: Asset.category_id.in_(ids_named(Category, text)),
+        "brand": lambda text: matches(Asset.brand, text),
+        "holder_name": held_by,
+        # A NULL description contains nothing, so a description filter skips it.
+        "description": lambda text: matches(Asset.description, text),
+    }
+    return [condition(text) for name, condition in filters.items() if (text := getattr(query, name))]
+
+
+def list_assets(query):
+    """One page of the table, filtered and sorted as query (a schemas.ListQuery) says.
+
+    A page past the end gives the last page; the result says which page it is,
+    and repeats the rest of the query, filters too, as the API understood it.
+    """
+    conditions = filter_conditions(query)
+    # where() with no conditions adds no WHERE: no filter, every asset.
+    total = db.scalar(select(func.count()).select_from(Asset).where(*conditions))
     pages = max(1, math.ceil(total / query.page_size))
     page = min(query.page, pages)
 
     # selectinload: every row's category in one more query, not one per category.
-    stmt = select(Asset).options(selectinload(Asset.category))
+    stmt = select(Asset).where(*conditions).options(selectinload(Asset.category))
     if query.sort == "category":
         stmt = stmt.join(Asset.category)
     column = {"id": Asset.id, "brand": Asset.brand, "category": Category.name}[query.sort]
@@ -76,13 +113,11 @@ def list_assets(query):
     holders = load_holders(assets)
 
     return {
+        **query.model_dump(),  # sort, order, page_size, the filters and exact
         "items": [asset_dict(a, holders) for a in assets],
         "total": total,
         "page": page,
         "pages": pages,
-        "page_size": query.page_size,
-        "sort": query.sort,
-        "order": query.order,
     }
 
 

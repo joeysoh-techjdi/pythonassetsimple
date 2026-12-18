@@ -1,39 +1,78 @@
 /* Alpine components for the asset pages. */
 import { api, errorsOf, errorText } from "./api.js";
 
-const DEFAULTS = { sort: "id", order: "asc", page: 1, page_size: 20 };
+/* The filter boxes, named as the API's query string names them. */
+const FILTERS = { serial_number: "", category: "", brand: "", holder_name: "", description: "" };
+const DEFAULTS = { sort: "id", order: "asc", page: 1, page_size: 20, ...FILTERS };
+
+/* The values of object for the keys of keys. */
+function pick(object, keys) {
+  return Object.fromEntries(Object.keys(keys).map((key) => [key, object[key]]));
+}
 
 /* The asset table (assets/list.html): GET /api/assets, DELETE /api/assets/<id>.
- * Sort and page live in the address bar's query string, so links and the
- * Back button work; leaving out the defaults keeps the address short. */
+ * Sort, page and filters live in the address bar's query string, so links and
+ * the Back button work; leaving out the defaults keeps the address short. */
 export function assetTable() {
   return {
     loaded: false,
     query: { ...DEFAULTS }, // the table as the API last sent it
+    filters: { ...FILTERS }, // what the filter boxes hold, as the user types
     items: [],
     total: 0,
     pages: 1,
+    requests: 0, // counts the loads, so an answer to an older one is ignored
 
     init() {
       this.load(); // Alpine calls init() when it sets the component up
     },
 
     async load() {
+      const request = ++this.requests;
       const result = await api("GET", `/api/assets${location.search}`);
+      // Typing sends a load per pause, and answers can come back out of
+      // order: only the newest load may fill the table.
+      if (request !== this.requests) return;
       if (!result.ok) {
         this.$store.flash.show(errorText(result), "error");
         return;
       }
-      const { items, total, pages, sort, order, page, page_size } = result.data;
+      const { items, total, pages } = result.data;
+      // The first answer fills the boxes from the address. After that they
+      // keep what the user typed, which the API has stripped of spaces.
+      if (!this.loaded) this.filters = pick(result.data, FILTERS);
       Object.assign(this, { items, total, pages, loaded: true });
-      this.query = { sort, order, page, page_size };
+      this.query = pick(result.data, DEFAULTS);
       // The API fixes a bad or too-high page: show the address of what it sent.
       history.replaceState(null, "", this.url());
     },
 
+    /* A filter box changed: show page 1 of the new filters. replaceState
+     * changes the address without loading the page again, so the box keeps
+     * the focus, and the Back button skips each typed letter. */
+    applyFilters() {
+      history.replaceState(null, "", this.url({ page: 1 }));
+      this.load();
+    },
+
+    clearFilters() {
+      this.filters = { ...FILTERS };
+      this.applyFilters();
+    },
+
+    /* True when a filter box holds text. */
+    get hasFilters() {
+      return Object.values(this.filters).some((text) => text.trim());
+    },
+
+    /* True when the table on screen is filtered. */
+    get filtered() {
+      return Object.keys(FILTERS).some((name) => this.query[name]);
+    },
+
     /* The table's address with some values changed. */
     url(changes = {}) {
-      const values = { ...this.query, ...changes };
+      const values = { ...this.query, ...this.filters, ...changes };
       const params = new URLSearchParams();
       for (const key of Object.keys(DEFAULTS)) {
         if (String(values[key]) !== String(DEFAULTS[key])) params.set(key, values[key]);

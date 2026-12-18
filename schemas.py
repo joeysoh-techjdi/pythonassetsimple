@@ -1,4 +1,4 @@
-"""Pydantic models for the data the pages receive: forms and the table's query string.
+"""Pydantic models for the data the pages receive: forms and the tables' query strings.
 
 Pydantic turns form strings into the right types ("3" becomes 3) and strips
 whitespace before checking lengths, so "   " counts as empty.
@@ -12,6 +12,9 @@ Name50 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, m
 Name100 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 Description = Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)]
 Holder = Annotated[str, StringConstraints(pattern=r"^(employee|location):[0-9]+$")]
+# A filter box's text. Stripped, so " ann " finds what "ann" finds; empty
+# means no filter.
+Filter = Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)]
 
 
 class AssetForm(BaseModel):
@@ -43,9 +46,28 @@ class NameForm(BaseModel):
 
 
 class ListQuery(BaseModel):
-    """How the asset table is sorted, and which page it shows."""
+    """How the asset table is sorted and filtered, and which page it shows.
+
+    Each filter is named after the field of the asset's JSON it looks at, and
+    finds the assets whose field contains the text, ignoring case. With exact,
+    the field must be the text, still ignoring case.
+    """
 
     sort: Literal["id", "brand", "category"] = "id"
     order: Literal["asc", "desc"] = "asc"
     page: int = Field(1, ge=1)
     page_size: int = Field(20, ge=1, le=100)
+    serial_number: Filter = ""
+    category: Filter = ""
+    brand: Filter = ""
+    holder_name: Filter = ""
+    description: Filter = ""
+    exact: bool = False  # Pydantic reads "true", "false", "1", "0", "yes", "no"
+
+
+class NameQuery(BaseModel):
+    """The admin lists' filter: the items whose name contains (or with exact,
+    is) the text, ignoring case."""
+
+    name: Filter = ""
+    exact: bool = False

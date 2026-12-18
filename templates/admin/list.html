@@ -30,6 +30,16 @@
             <th scope="col">Name</th>
             <th scope="col" class="col-actions">Actions</th>
           </tr>
+          <tr class="filter-row">
+            <th class="col-id"></th>
+            <th>
+              <input type="search" x-model="filter" @input.debounce.300ms="load()"
+                placeholder="Filter" aria-label="Filter by name" autocomplete="off">
+            </th>
+            <th class="col-actions">
+              <button type="button" class="btn btn-small" x-show="filter" x-cloak @click="filter = ''; load()">Clear</button>
+            </th>
+          </tr>
         </thead>
         <tbody>
           <template x-for="item in items" :key="item.id">
@@ -46,7 +56,8 @@
             <td colspan="3" class="message-row">Loading…</td>
           </tr>
           <tr x-show="loaded && !items.length" x-cloak>
-            <td colspan="3" class="message-row">No {{ spec.title | lower }} yet.</td>
+            <td colspan="3" class="message-row"
+              x-text="filtered ? 'No {{ spec.title | lower }} match the filter.' : 'No {{ spec.title | lower }} yet.'"></td>
           </tr>
         </tbody>
       </table>

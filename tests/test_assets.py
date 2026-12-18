@@ -67,6 +67,53 @@ def test_list_shows_holder_and_category(client, holders):
         ("Laptop", "Ann"), ("Laptop", "HQ"), ("Laptop", None)]
 
 
+def serials(client, query):
+    """The serial numbers GET /api/assets?<query> finds."""
+    return [a["serial_number"] for a in client.get(f"/api/assets?{query}").json["items"]]
+
+
+def test_filters_find_text_anywhere_ignoring_case(client, holders):
+    post_asset(client, serial_number="AB-100", brand="Dell", holder="employee:1",
+               description="Spare for the 50% team")
+    post_asset(client, serial_number="CD-200", category_id="3", brand="HP",
+               holder="location:1")
+    assert serials(client, "serial_number=b-1") == ["AB-100"]
+    assert serials(client, "category=MONI") == ["CD-200"]  # Monitor
+    assert serials(client, "brand=d") == ["AB-100"]
+    assert serials(client, "holder_name=an") == ["AB-100"]  # employee Ann
+    assert serials(client, "holder_name=hq") == ["CD-200"]  # location HQ
+    assert serials(client, "description=SPARE") == ["AB-100"]  # NULL descriptions never match
+    # % and _ are LIKE's wildcards: escaped, they only find themselves.
+    assert serials(client, "description=0%25") == ["AB-100"]
+    assert serials(client, "serial_number=_") == []
+    # Two filters: an asset must match both. The total counts the matches.
+    r = client.get("/api/assets?brand=d&category=laptop")
+    assert (r.json["total"], r.json["brand"], r.json["category"]) == (1, "d", "laptop")
+
+
+def test_exact_filter_is_the_whole_text_ignoring_case(client, holders):
+    post_asset(client, serial_number="SN1", brand="Dell", holder="employee:1")
+    post_asset(client, serial_number="SN10", brand="Dell XPS")
+    assert serials(client, "serial_number=sn1&exact=true") == ["SN1"]
+    assert serials(client, "brand=%20%20DELL%20&exact=true") == ["SN1"]  # stripped first
+    assert serials(client, "holder_name=ann&exact=1") == ["SN1"]
+    assert serials(client, "holder_name=an&exact=true") == []
+    assert serials(client, "serial_number=sn1&exact=false") == ["SN1", "SN10"]
+    # A bad exact is dropped, as other bad values are: contains, the default.
+    r = client.get("/api/assets?serial_number=sn1&exact=maybe")
+    assert (r.json["exact"], r.json["total"]) == (False, 2)
+
+
+def test_admin_list_filter(client, holders):
+    client.post("/api/lists/employees", json={"name": "Joanne"})
+    names = lambda query: [i["name"] for i in client.get(f"/api/lists/employees?{query}").json["items"]]
+    assert names("") == ["Ann", "Joanne"]
+    assert names("name=ANN") == ["Ann", "Joanne"]
+    assert names("name=ANN&exact=true") == ["Ann"]
+    assert names("name=%20ann%20&exact=true") == ["Ann"]
+    assert names("name=x") == []
+
+
 def test_api_http_errors_are_json(client):
     r = client.get("/api/nope")
     assert r.status_code == 404

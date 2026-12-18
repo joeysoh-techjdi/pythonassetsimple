@@ -244,19 +244,19 @@ section 3.
 | `app.py` | | Creates the Flask app, registers the `api` and `web` blueprints, and throws away each request's database session when the request ends. `flask run` finds the `app` object here. | `create_app()`, `app` |
 | `config.py` | | The settings. Reads the environment variables, and the `.env` file if there is one. | `DATABASE_URL`, `database_url()`, `ASSET_API_URL`, `PUBLIC_HOST` |
 | `asgi.py` | | For a web host: one app with the MCP server at `/mcp` and the Flask app at every other path. uvicorn runs it. | `app` |
-| `database/__init__.py` | Data | Reads the scheme of `DATABASE_URL` and imports `sqlite.py` or `pg.py`, then makes the per-request session `db`. The rest of the app imports from here only. | `engine`, `db`, `get_error()`, `DBError`, `TRIGGERS`, `BEFORE_TABLES`, `BACKEND` |
+| `database/__init__.py` | Data | Reads the scheme of `DATABASE_URL` and imports `sqlite.py` or `pg.py`, then makes the per-request session `db`. The rest of the app imports from here only. | `engine`, `db`, `get_error()`, `DBError`, `TRIGGERS`, `BEFORE_TABLES`, `LIKE_COLLATION`, `BACKEND` |
 | `database/errors.py` | Data | The enum `DBError`: the errors the app looks for, the same for both databases. `FOREIGN_KEY` and `UNIQUE`, then the text each trigger raises. | `DBError`, `TRIGGER_ERRORS` |
-| `database/sqlite.py` | Data | The SQLite engine, which turns on foreign keys for each connection; the four triggers in SQLite's SQL; and `get_error()`, which turns an SQLite error code (or a trigger's text) into a `DBError`. | `engine`, `get_error()`, `TRIGGERS` |
-| `database/pg.py` | Data | The same names for PostgreSQL: the engine, the triggers as PL/pgSQL functions, `get_error()` from SQLSTATE codes, and the `NOCASE` collation that must exist before the tables (`BEFORE_TABLES`). | `engine`, `get_error()`, `TRIGGERS`, `BEFORE_TABLES` |
+| `database/sqlite.py` | Data | The SQLite engine, which turns on foreign keys for each connection; the four triggers in SQLite's SQL; and `get_error()`, which turns an SQLite error code (or a trigger's text) into a `DBError`. | `engine`, `get_error()`, `TRIGGERS`, `LIKE_COLLATION` |
+| `database/pg.py` | Data | The same names for PostgreSQL: the engine, the triggers as PL/pgSQL functions, `get_error()` from SQLSTATE codes, and the `NOCASE` collation that must exist before the tables (`BEFORE_TABLES`), and the collation the contains filters switch to (`LIKE_COLLATION`). | `engine`, `get_error()`, `TRIGGERS`, `BEFORE_TABLES`, `LIKE_COLLATION` |
 | `models.py` | Data | The four tables as classes. Gives `Asset` its version counter for optimistic locking. | `Base`, `Category`, `Employee`, `Location`, `Asset`, `HOLDERS` |
-| `schemas.py` | Services | Pydantic models for the data the API receives. They check each field and convert it, such as `"3"` to `3`. | `AssetForm`, `CategoryForm`, `NameForm`, `ListQuery` |
+| `schemas.py` | Services | Pydantic models for the data the API receives. They check each field and convert it, such as `"3"` to `3`. | `AssetForm`, `CategoryForm`, `NameForm`, `ListQuery`, `NameQuery` |
 | `brands.py` | Services | The list of known brands, and the order the asset form suggests them in: most used first, then A to Z. | `BRANDS`, `ranked_brands()` |
 | `services/__init__.py` | Services | Marks `services/` as a package, and says what belongs in it. | |
 | `services/errors.py` | Services | The errors a service raises when it cannot do what was asked, each with its HTTP status. Turns Pydantic's errors into `{field: [messages]}`. | `ServiceError`, `NotFound`, `Invalid`, `Conflict`, `validate()`, `form_errors()` |
-| `services/assets.py` | Services | Everything about assets: one page of the table, the form's choices, add, edit and delete. Checks that the category and holder exist and that the version matches, and turns database errors into clear messages. | `list_assets()`, `form_options()`, `get_asset()`, `create_asset()`, `update_asset()`, `delete_asset()`, `asset_dict()`, `load_holders()` |
-| `services/lists.py` | Services | The admin lists (categories, employees, locations): list, add, rename and delete. `LISTS` holds what differs between the three. Refuses to delete an item that an asset still uses. | `LISTS`, `ListSpec`, `list_items()`, `get_item()`, `add_item()`, `rename_item()`, `delete_item()`, `assets_using()`, `all_rows()` |
-| `api/__init__.py` | API | Creates the `api` blueprint under `/api`. Turns every `ServiceError`, and Flask's own errors under `/api`, into a JSON error response. Reads a request's JSON body. | `bp`, `service_error()`, `http_error()`, `http_error_messages()`, `HTTP_ERRORS`, `json_body()` |
-| `api/assets.py` | API | The `/api/assets` routes. Each one reads the request and calls one function in `services/assets.py`. | `list_assets()`, `asset_options()`, `create_asset()`, `get_asset()`, `update_asset()`, `delete_asset()`, `parse_query()` |
+| `services/assets.py` | Services | Everything about assets: one page of the table, filtered, the form's choices, add, edit and delete. Checks that the category and holder exist and that the version matches, and turns database errors into clear messages. | `list_assets()`, `filter_conditions()`, `form_options()`, `get_asset()`, `create_asset()`, `update_asset()`, `delete_asset()`, `asset_dict()`, `load_holders()` |
+| `services/lists.py` | Services | The admin lists (categories, employees, locations): list (filtered by name), add, rename and delete. `LISTS` holds what differs between the three. Refuses to delete an item that an asset still uses. | `LISTS`, `ListSpec`, `list_items()`, `get_item()`, `add_item()`, `rename_item()`, `delete_item()`, `assets_using()`, `all_rows()` |
+| `api/__init__.py` | API | Creates the `api` blueprint under `/api`. Turns every `ServiceError`, and Flask's own errors under `/api`, into a JSON error response. Reads a request's JSON body, and its query string as a Pydantic model. | `bp`, `service_error()`, `http_error()`, `http_error_messages()`, `HTTP_ERRORS`, `json_body()`, `query_args()` |
+| `api/assets.py` | API | The `/api/assets` routes. Each one reads the request and calls one function in `services/assets.py`. | `list_assets()`, `asset_options()`, `create_asset()`, `get_asset()`, `update_asset()`, `delete_asset()` |
 | `api/lists.py` | API | The `/api/lists/<list_name>` routes. Each one calls one function in `services/lists.py`. | `list_items()`, `add_item()`, `get_item()`, `rename_item()`, `delete_item()` |
 | `mcp_server.py` | Client | The MCP server Claude Desktop starts. Each tool sends one HTTP request to the JSON API with httpx, like the browser does with `fetch`, and turns an API error into a `ToolError` that Claude can read. Not part of the Flask app. | `server`, `client`, `call()`, `error_text()`, the 11 tools |
 | `web/__init__.py` | Pages | The page routes. Each one sends a page's HTML with no data in it. Sends a 404 for an admin list that does not exist. | `bp`, `list_assets()`, `new_asset()`, `edit_asset()`, `admin_home()`, `admin_list()`, `admin_rename()` |
@@ -601,8 +601,10 @@ turns a `ValidationError` into an `Invalid` error (section 10).
   checked by `_save()` in `services/assets.py`.
 - `CategoryForm` and `NameForm`: the `{"name": ...}` body of the admin lists'
   add and rename calls.
-- `ListQuery`: the asset table's sort and page, from the query string of
-  `GET /api/assets`. Bad values give the defaults.
+- `ListQuery`: the asset table's sort, page and filters, from the query
+  string of `GET /api/assets`. Bad values give the defaults.
+- `NameQuery`: the admin lists' name filter, from the query string of
+  `GET /api/lists/<list>`.
 
 The `Annotated` types put the rules for a field in one place, so several
 fields can share them.
@@ -635,6 +637,13 @@ classDiagram
         +order: asc or desc, default asc
         +page: int, at least 1, default 1
         +page_size: int, 1 to 100, default 20
+        +serial_number, category, brand: Filter
+        +holder_name, description: Filter
+        +exact: bool, default false
+    }
+    class NameQuery {
+        +name: Filter
+        +exact: bool, default false
     }
     class Name50 {
         <<Annotated str>>
@@ -655,15 +664,23 @@ classDiagram
         <<Annotated str>>
         employee or location, a colon, digits
     }
+    class Filter {
+        <<Annotated str>>
+        strip whitespace
+        0 to 500 characters, empty is no filter
+    }
     BaseModel <|-- AssetForm
     BaseModel <|-- CategoryForm
     BaseModel <|-- NameForm
     BaseModel <|-- ListQuery
+    BaseModel <|-- NameQuery
     AssetForm ..> Name100
     AssetForm ..> Description
     AssetForm ..> Holder
     CategoryForm ..> Name50
     NameForm ..> Name100
+    ListQuery ..> Filter
+    NameQuery ..> Filter
 ```
 
 ## 10. Service errors
@@ -905,7 +922,7 @@ sequenceDiagram
     B->>B: load app.js and its imports, then Alpine.start()
     Note over B: Alpine finds x-data="assetTable"<br/>and calls its init(), which calls load()
     B->>A: fetch GET /api/assets?sort=brand&page=2
-    A->>A: parse_query(request.args) gives a ListQuery
+    A->>A: query_args(ListQuery) gives a ListQuery
     A->>SV: list_assets(query)
     SV->>S: count of assets
     Note over S: the first use of db in this request creates its session
@@ -1162,9 +1179,9 @@ used, and the component shows that in the address bar with
 ```mermaid
 flowchart LR
     URL["/?sort=category&order=desc&page=2&page_size=10"] --> LOAD["assetTable.load()<br/>GET /api/assets + location.search"]
-    LOAD --> LQ["parse_query() in api/assets.py<br/>ListQuery: sort='category', order='desc'<br/>page=2, page_size=10"]
+    LOAD --> LQ["query_args() in api/__init__.py<br/>ListQuery: sort='category', order='desc'<br/>page=2, page_size=10"]
     LQ --> SQL["list_assets() in services/assets.py<br/>SELECT assets.* FROM assets<br/>JOIN categories ON categories.id = assets.category_id<br/>ORDER BY categories.name DESC, assets.id<br/>LIMIT 10 OFFSET 10"]
-    BAD["/?sort=brand&page=abc"] --> DEF["validation fails for page only, so parse_query()<br/>drops page and validates again<br/>the address becomes /?sort=brand"]
+    BAD["/?sort=brand&page=abc"] --> DEF["validation fails for page only, so query_args()<br/>drops page and validates again<br/>the address becomes /?sort=brand"]
     BIG["/?page=99"] --> LAST["page is past the last page:<br/>the service uses the last page and says so<br/>the address becomes /?page=2"]
 ```
 

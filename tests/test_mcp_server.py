@@ -158,6 +158,18 @@ async def test_page_through_the_assets(agent):
     assert [a["serial_number"] for a in second["items"]] == ["SN2"]
 
 
+async def test_find_assets_with_filters(agent, holders):
+    """'Which laptops does Ann have?': the filters find them by name."""
+    await agent.use("create_asset", serial_number="SN1", category_id=1, brand="Dell",
+                    holder="employee:1")
+    await agent.use("create_asset", serial_number="SN2", category_id=1, brand="Dell")
+    found = await agent.use("list_assets", holder_name="ann", category="laptop")
+    assert [a["serial_number"] for a in found["items"]] == ["SN1"]
+    assert (await agent.use("list_assets", serial_number="sn", exact=True))["total"] == 0
+    found = await agent.use("list_items", list_name="employees", name="ANN", exact=True)
+    assert found["items"] == [{"id": 1, "name": "Ann"}]
+
+
 async def test_manage_list_items(agent):
     item = await agent.use("add_item", list_name="locations", name="HQ")
     await agent.use("rename_item", list_name="locations", item_id=item["id"], name="Head office")

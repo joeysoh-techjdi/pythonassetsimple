@@ -27,6 +27,22 @@
             <th scope="col">Description</th>
             <th scope="col" class="col-actions">Actions</th>
           </tr>
+          {#- A filter box under each column but ID. Typing filters the table
+              300 ms after the last key, so each key does not send a request. #}
+          <tr class="filter-row">
+            <th class="col-id"></th>
+            {% for name, label in [("serial_number", "Serial number"), ("category", "Category"),
+                                   ("brand", "Brand"), ("holder_name", "Held by"),
+                                   ("description", "Description")] %}
+              <th>
+                <input type="search" x-model="filters.{{ name }}" @input.debounce.300ms="applyFilters()"
+                  placeholder="Filter" aria-label="Filter by {{ label | lower }}" autocomplete="off">
+              </th>
+            {% endfor %}
+            <th class="col-actions">
+              <button type="button" class="btn btn-small" x-show="hasFilters" x-cloak @click="clearFilters()">Clear</button>
+            </th>
+          </tr>
         </thead>
         <tbody>
           <template x-for="asset in items" :key="asset.id">
@@ -47,7 +63,8 @@
             <td colspan="7" class="message-row">Loading…</td>
           </tr>
           <tr x-show="loaded && !items.length" x-cloak>
-            <td colspan="7" class="message-row">No assets yet.</td>
+            <td colspan="7" class="message-row"
+              x-text="filtered ? 'No assets match the filters.' : 'No assets yet.'"></td>
           </tr>
         </tbody>
       </table>

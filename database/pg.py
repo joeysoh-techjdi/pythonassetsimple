@@ -55,6 +55,13 @@ BEFORE_TABLES = (
     """,
 )
 
+# The collation the table filters use for "contains" (services/filters.py).
+# PostgreSQL refuses ILIKE (and before version 18, LIKE) on a nondeterministic
+# collation such as NOCASE above. "default" is the database's own collation,
+# which is deterministic, so the filter switches the column to it first; ILIKE
+# then ignores case by itself.
+LIKE_COLLATION = "default"
+
 # The same four checks as the SQLite triggers (read the notes in sqlite.py
 # first). In PostgreSQL a trigger runs a function, so each check is a PL/pgSQL
 # function, and CREATE TRIGGER names the function to run for each row.

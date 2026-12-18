@@ -140,13 +140,13 @@ browser ──GET /admin/employees──▶ web/        sends the HTML shell (pa
 
 | Method and path                      | Does                                         |
 |--------------------------------------|----------------------------------------------|
-| `GET /api/assets`                    | a page of assets: `?sort=&order=&page=&page_size=` |
+| `GET /api/assets`                    | a page of assets: `?sort=&order=&page=&page_size=`, filters `serial_number=&category=&brand=&holder_name=&description=` (contains, ignoring case), `exact=true` for whole-text matches |
 | `GET /api/assets/options`            | categories, holders and brands for the form  |
 | `POST /api/assets`                   | add an asset                                 |
 | `GET /api/assets/<id>`               | one asset                                    |
 | `PUT /api/assets/<id>`               | edit; the body carries the `version` it read |
 | `DELETE /api/assets/<id>?version=N`  | delete, if nobody changed it since version N |
-| `GET /api/lists/<list>`              | `<list>` is categories, employees or locations |
+| `GET /api/lists/<list>`              | `<list>` is categories, employees or locations; `?name=` filters (contains, ignoring case), `exact=true` for whole-text matches |
 | `POST /api/lists/<list>`             | add `{"name": ...}`                          |
 | `GET`, `PUT`, `DELETE /api/lists/<list>/<id>` | read, rename, delete               |
 

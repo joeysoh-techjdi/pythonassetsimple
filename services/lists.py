@@ -7,8 +7,9 @@ from sqlalchemy.exc import IntegrityError
 
 from database import db
 from models import Asset, Category, Employee, Location
-from schemas import CategoryForm, NameForm
+from schemas import CategoryForm, NameForm, NameQuery
 from services.errors import Conflict, NotFound, validate
+from services.filters import text_filter
 
 ListSpec = namedtuple("ListSpec", "slug model form label title max_length")
 
@@ -34,9 +35,10 @@ def item_dict(item):
     return {"id": item.id, "name": item.name}
 
 
-def all_rows(model):
-    """Every category, employee or location, A to Z."""
-    return db.scalars(select(model).order_by(func.lower(model.name), model.id)).all()
+def all_rows(model, *conditions):
+    """Every category, employee or location that meets the conditions, A to Z."""
+    stmt = select(model).where(*conditions).order_by(func.lower(model.name), model.id)
+    return db.scalars(stmt).all()
 
 
 def plural(n, word):
@@ -62,9 +64,16 @@ def _save_name(spec, item, values):
     return item_dict(item)
 
 
-def list_items(list_name):
+def list_items(list_name, query=None):
+    """The list's items, filtered by name if query (a schemas.NameQuery) says so."""
     spec = get_spec(list_name)
-    return {"list": spec_dict(spec), "items": [item_dict(i) for i in all_rows(spec.model)]}
+    query = query or NameQuery()
+    conditions = [text_filter(spec.model.name, query.name, query.exact)] if query.name else []
+    return {
+        **query.model_dump(),  # name and exact, as the API understood them
+        "list": spec_dict(spec),
+        "items": [item_dict(i) for i in all_rows(spec.model, *conditions)],
+    }
 
 
 def get_item(list_name, item_id):
