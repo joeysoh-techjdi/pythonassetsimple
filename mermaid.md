@@ -31,6 +31,7 @@ needs a Mermaid preview extension, such as "Markdown Preview Mermaid Support".
 24. [Sample data: seed.py](#24-sample-data-seedpy)
 25. [MCP: from server start to a tool call](#25-mcp-from-server-start-to-a-tool-call)
 26. [On a web host: asgi.py](#26-on-a-web-host-asgipy)
+    - [A tool call, from Claude to a Flask route](#a-tool-call-from-claude-to-a-flask-route)
 
 ## 1. Where each library is used
 
@@ -1669,3 +1670,426 @@ and checks run, and the process needs no address for itself.
 The host name check stops a web page on another site from reaching the MCP
 server through a visitor's browser. It is not a login. `PUBLIC_HOST` sets the
 name that is allowed.
+
+### A tool call, from Claude to a Flask route
+
+This follows one `create_asset` call on the web host, from the moment Claude
+sends it to the moment the answer comes back. Two kinds of HTTP take part:
+
+- **Outside HTTP**: real bytes over a real network, from Claude's harness to
+  uvicorn.
+- **Inside HTTP**: `httpx` objects that look like an HTTP request but never
+  become bytes. They go from `mcp_server.py` to Flask by a function call.
+
+Each step links to the lines that do it. Click a link to open the file at that
+line. The library files are in `.venv/Lib/site-packages/`, so their links work
+on this computer, not on GitHub. The line numbers are for the versions
+installed here: uvicorn 0.57, Starlette 1.10, mcp 2.3, httpx 0.29, Flask 3.1
+and Werkzeug 3.1. After an upgrade they can move.
+
+#### Where each step happens
+
+| Step | What happens | Where it starts |
+| --- | --- | --- |
+| 0 | uvicorn imports `asgi.py`, which builds the routes and replaces the client | [`asgi.py:24`](asgi.py#L24) |
+| 1 | Claude's harness sends the POST | (claude.ai, not in this project) |
+| 2 | uvicorn parses the bytes into a `scope` and calls the app | [`uvicorn/protocols/http/h11_impl.py:216`](.venv/Lib/site-packages/uvicorn/protocols/http/h11_impl.py#L216) |
+| 3 | Starlette picks a route: `/mcp` before `/` | [`starlette/routing.py:697`](.venv/Lib/site-packages/starlette/routing.py#L697) |
+| 4 | The MCP SDK finds the session, checks headers, parses JSON-RPC | [`mcp/server/streamable_http_manager.py:261`](.venv/Lib/site-packages/mcp/server/streamable_http_manager.py#L261) |
+| 5 | The session's task finds the tool and runs it in a thread | [`mcp/server/mcpserver/server.py:437`](.venv/Lib/site-packages/mcp/server/mcpserver/server.py#L437) |
+| 6 | The tool calls `call()`, which uses the replaced client | [`mcp_server.py:69`](mcp_server.py#L69) |
+| 7 | httpx turns the request into a WSGI `environ` and calls Flask | [`httpx/_transports/wsgi.py:91`](.venv/Lib/site-packages/httpx/_transports/wsgi.py#L91) |
+| 8 | Flask matches `/api/assets` and runs the view | [`flask/app.py:1479`](.venv/Lib/site-packages/flask/app.py#L1479) |
+| 9 | The answer goes back as one SSE event | [`httpx/_transports/wsgi.py:136`](.venv/Lib/site-packages/httpx/_transports/wsgi.py#L136) |
+
+```mermaid
+sequenceDiagram
+    participant H as Claude's harness
+    participant U as uvicorn
+    participant S as Starlette router
+    participant M as MCP SDK (event loop)
+    participant T as Tool, in a worker thread
+    participant X as httpx.Client + WSGITransport
+    participant F as Flask app
+
+    H->>U: [1] POST https://PUBLIC_HOST/mcp<br/>body: JSON-RPC tools/call
+    U->>U: [2] parse the bytes into an ASGI scope dict
+    U->>S: [2] await app(scope, receive, send)
+    S->>S: [3] routes in order: Route /mcp, then Mount /<br/>first full match wins
+    S->>M: [4] StreamableHTTPASGIApp(scope, receive, send)
+    M->>M: [4] find the session by Mcp-Session-Id<br/>check Content-Type, Host, Origin
+    M->>M: [4] JSON text to a JSONRPCRequest (Pydantic)
+    M-->>H: [4] 200, Content-Type: text/event-stream (stream stays open)
+    M->>M: [5] session task: tools/call, find create_asset<br/>check arguments (Pydantic)
+    M->>T: [5] anyio.to_thread.run_sync(create_asset, ...)
+    T->>X: [6] client.request("POST", "/assets", json=body)
+    X->>X: [7] httpx.Request for http://flask/api/assets<br/>to a WSGI environ dict
+    X->>F: [7] flask_app(environ, start_response)
+    F->>F: [8] URL map: POST /api/assets to api.create_asset<br/>service, Pydantic, SQLAlchemy, commit
+    F->>X: [8] start_response("201 CREATED", headers)<br/>returns the body bytes
+    X->>T: [9] httpx.Response(201, JSON)
+    T->>M: [9] the dict the tool returns
+    M->>M: [9] dict to CallToolResult to JSONRPCResponse id 2
+    M-->>H: [9] SSE event: message, data: the response
+```
+
+#### 0. Before any request: uvicorn imports asgi.py
+
+`uvicorn asgi:app` imports the module `asgi` and takes its name `app`. Importing
+`asgi.py` runs it from top to bottom once, so everything that the later steps
+use is set up here.
+
+- [`uvicorn/config.py:434`](.venv/Lib/site-packages/uvicorn/config.py#L434): `load_app()` imports `"asgi:app"` with
+  `import_from_string()`.
+- [`asgi.py:24`](asgi.py#L24): replaces `mcp_server.client` with a client whose transport
+  is `WSGITransport(app=flask_app)` (used in step 6).
+- [`asgi.py:30`](asgi.py#L30): `streamable_http_app()` makes the Starlette app.
+  - [`mcp/server/lowlevel/server.py:827`](.venv/Lib/site-packages/mcp/server/lowlevel/server.py#L827): inside it, the first route,
+    `Route("/mcp", endpoint=StreamableHTTPASGIApp(...))`.
+  - [`mcp/server/lowlevel/server.py:847`](.venv/Lib/site-packages/mcp/server/lowlevel/server.py#L847): the Starlette object, with
+    `lifespan=lambda app: session_manager.run()`.
+- [`asgi.py:37`](asgi.py#L37): `append()` adds `Mount("/", WSGIMiddleware(flask_app))`
+  after `/mcp` (step 3).
+
+Then uvicorn sends one `lifespan` event, before any request. Starlette answers
+it by running `session_manager.run()`, which starts the task group where every
+MCP session's task lives (step 5).
+
+- [`uvicorn/lifespan/on.py:81`](.venv/Lib/site-packages/uvicorn/lifespan/on.py#L81): the `lifespan` scope, and the call to the app.
+- [`mcp/server/streamable_http_manager.py:156`](.venv/Lib/site-packages/mcp/server/streamable_http_manager.py#L156): `run()` opens the task group.
+
+#### 1. Claude's harness sends a POST
+
+The model answers with a `tool_use` block (section 25). The harness, here
+claude.ai's servers, turns it into one HTTPS request:
+
+```text
+POST /mcp HTTP/1.1
+Host: <PUBLIC_HOST>
+Content-Type: application/json
+Accept: application/json, text/event-stream
+Mcp-Session-Id: 3f2a...            (from the answer to initialize)
+MCP-Protocol-Version: 2025-11-25
+
+{"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+ "params": {"name": "create_asset",
+            "arguments": {"serial_number": "SN1", "category_id": 1, "brand": "Dell"}}}
+```
+
+The web host usually ends the HTTPS (TLS) itself and passes plain HTTP to the
+port where uvicorn listens. The `Host` header stays the public name. No code in
+this project runs in this step.
+
+#### 2. uvicorn turns bytes into an ASGI call
+
+uvicorn reads the bytes from the socket and parses them. Then it calls the app
+that `uvicorn asgi:app` names, the Starlette object from `asgi.py`, with three
+things:
+
+- `scope`: a dict that describes the request: `"type": "http"`,
+  `"method": "POST"`, `"path": "/mcp"`, `"headers"` and so on. It has no body.
+- `receive`: an async function that gives the body, piece by piece.
+- `send`: an async function that writes the answer back to the socket.
+
+This is what ASGI means: one async call per request, with the body and the
+answer as message streams. The call can run for a long time and send many
+pieces, which MCP needs for its event stream.
+
+- [`uvicorn/protocols/http/auto.py:7`](.venv/Lib/site-packages/uvicorn/protocols/http/auto.py#L7): uvicorn uses the `h11` parser here,
+  because `httptools` is not installed.
+- [`uvicorn/protocols/http/h11_impl.py:216`](.venv/Lib/site-packages/uvicorn/protocols/http/h11_impl.py#L216): builds the `scope` dict from the
+  parsed request line and headers.
+- [`uvicorn/protocols/http/h11_impl.py:425`](.venv/Lib/site-packages/uvicorn/protocols/http/h11_impl.py#L425):
+  `await app(self.scope, self.receive, self.send)`.
+
+#### 3. Starlette: why /mcp wins over /
+
+Starlette first passes the call through its own middleware
+(`ServerErrorMiddleware`, which turns a crash into a 500, and
+`ExceptionMiddleware`). Then the router looks at its list of routes. In
+`asgi.py` the list is `[Route("/mcp"), Mount("/")]`: `/mcp` from
+`streamable_http_app()`, then `/` from `append()`.
+
+The router tries the routes in list order and stops at the first full match.
+There is no ranking. `/mcp` wins only because it comes first in the list:
+
+| Path | `Route("/mcp")`: regex `^/mcp$` | `Mount("/")`: regex `^/(?P<path>.*)$` | Goes to |
+| --- | --- | --- | --- |
+| `/mcp` | full match | (not tried) | MCP |
+| `/mcp/` | no match | full match | Flask, which answers 404 |
+| `/api/assets` | no match | full match | Flask |
+| `/` | no match | full match | Flask |
+
+`Mount("/")` matches every path. If `asgi.py` used `routes.insert(0, ...)`
+instead of `append()`, the mount would come first and take `/mcp` too: Flask
+would answer 404 to every MCP request.
+
+The endpoint of `Route("/mcp")` is an object, not a function, so Starlette
+calls it as an ASGI app and accepts every method. POST, GET and DELETE all mean
+something in MCP.
+
+- [`starlette/applications.py:92`](.venv/Lib/site-packages/starlette/applications.py#L92): `Starlette.__call__` builds the middleware
+  stack once and calls it.
+- [`starlette/applications.py:63`](.venv/Lib/site-packages/starlette/applications.py#L63): `build_middleware_stack()`: the
+  middleware, with the router at the end.
+- [`starlette/routing.py:697`](.venv/Lib/site-packages/starlette/routing.py#L697): `Router.app()`: the loop over the routes, and
+  the `return` after the first `Match.FULL`.
+- [`starlette/routing.py:249`](.venv/Lib/site-packages/starlette/routing.py#L249): `Route` compiles `"/mcp"` to `^/mcp$`.
+- [`starlette/routing.py:385`](.venv/Lib/site-packages/starlette/routing.py#L385) and [`starlette/routing.py:397`](.venv/Lib/site-packages/starlette/routing.py#L397): `Mount` turns
+  `"/"` into `""` and compiles `"/{path:path}"`, which matches any path.
+- [`starlette/routing.py:227`](.venv/Lib/site-packages/starlette/routing.py#L227): a function endpoint gets `GET` only; any other
+  endpoint is used as an ASGI app, with every method.
+
+#### 4. The MCP SDK checks the request and reads the JSON-RPC message
+
+1. The route's endpoint hands the call to the session manager, which first
+   refuses a body over the size limit.
+2. The `Mcp-Session-Id` header names a session that `initialize` made. The
+   manager keeps one transport object per session, and hands the request to
+   it. An unknown id gets 404.
+3. The transport checks the headers. `Content-Type` must be
+   `application/json` (else 400), `Host` must be in `allowed_hosts` from
+   `asgi.py` (else **421 Invalid Host header**), and an `Origin`, if there is
+   one, must be in `allowed_origins` (else 403). claude.ai's servers send no
+   `Origin`, so that check passes. A browser on another site always sends one.
+4. It reads the whole body, which calls `receive` until the body ends.
+5. Pydantic turns the text into a message object. `pydantic_core.from_json()`
+   gives a dict, and a `TypeAdapter` for the JSON-RPC message union picks
+   `JSONRPCRequest`, because the dict has both `id` and `method`. Bad JSON gets
+   400 "Parse error".
+6. A request with an `id` needs an answer, so the transport starts the answer
+   at once: status 200 and `Content-Type: text/event-stream` (SSE, server-sent
+   events). The connection stays open. Then it puts the message on the
+   session's in-memory stream.
+
+The SDK has not run any tool yet. Until now it only checked and parsed.
+
+- [`mcp/server/streamable_http_manager.py:426`](.venv/Lib/site-packages/mcp/server/streamable_http_manager.py#L426): `StreamableHTTPASGIApp`, the
+  endpoint of `Route("/mcp")`.
+- [`mcp/server/streamable_http_manager.py:114`](.venv/Lib/site-packages/mcp/server/streamable_http_manager.py#L114): the body size limit (1).
+- [`mcp/server/streamable_http_manager.py:270`](.venv/Lib/site-packages/mcp/server/streamable_http_manager.py#L270): the session lookup by
+  `Mcp-Session-Id` (2), and [`mcp/server/streamable_http_manager.py:282`](.venv/Lib/site-packages/mcp/server/streamable_http_manager.py#L282):
+  the call to that session's transport.
+- [`mcp/server/streamable_http.py:506`](.venv/Lib/site-packages/mcp/server/streamable_http.py#L506): the transport calls
+  `validate_request()` (3).
+  - [`mcp/server/transport_security.py:107`](.venv/Lib/site-packages/mcp/server/transport_security.py#L107): 400 Invalid Content-Type header.
+  - [`mcp/server/transport_security.py:116`](.venv/Lib/site-packages/mcp/server/transport_security.py#L116): 421 Invalid Host header.
+  - [`mcp/server/transport_security.py:121`](.venv/Lib/site-packages/mcp/server/transport_security.py#L121): 403 Invalid Origin header.
+- [`mcp/server/streamable_http.py:558`](.venv/Lib/site-packages/mcp/server/streamable_http.py#L558): `_handle_post_request()`.
+  - [`mcp/server/streamable_http.py:578`](.venv/Lib/site-packages/mcp/server/streamable_http.py#L578): reads the body (4).
+  - [`mcp/server/streamable_http.py:581`](.venv/Lib/site-packages/mcp/server/streamable_http.py#L581): `from_json()`, and
+    [`mcp/server/streamable_http.py:588`](.venv/Lib/site-packages/mcp/server/streamable_http.py#L588): the Pydantic adapter (5).
+  - [`mcp/server/streamable_http.py:694`](.venv/Lib/site-packages/mcp/server/streamable_http.py#L694): the `EventSourceResponse` (6),
+    [`mcp/server/streamable_http.py:706`](.venv/Lib/site-packages/mcp/server/streamable_http.py#L706): starts it, and
+    [`mcp/server/streamable_http.py:709`](.venv/Lib/site-packages/mcp/server/streamable_http.py#L709): sends the message to the session's
+    task.
+
+#### 5. The session's task finds the tool and starts a thread
+
+Each session has one task, started when `initialize` came, that reads its
+stream in a loop. It sees `"method": "tools/call"` and calls the handler that
+`MCPServer` registered for it, which finds the tool named `create_asset`.
+
+The SDK built a Pydantic model from the function's signature when
+`@server.tool()` ran (section 25). It now checks `arguments` against that
+model: `category_id` must be an int, `serial_number` a str, and so on.
+
+`create_asset` is a plain `def`, not `async def`. A plain function would stop
+the event loop while it waits for Flask, and every other request in the
+process would wait too. So the SDK runs it in a worker thread with
+`anyio.to_thread.run_sync()`. The event loop goes on serving other requests.
+The task waits for the thread.
+
+- [`mcp/server/streamable_http_manager.py:341`](.venv/Lib/site-packages/mcp/server/streamable_http_manager.py#L341): `run_server()`, the session's
+  task, started at [`mcp/server/streamable_http_manager.py:377`](.venv/Lib/site-packages/mcp/server/streamable_http_manager.py#L377).
+- [`mcp/server/streamable_http_manager.py:357`](.venv/Lib/site-packages/mcp/server/streamable_http_manager.py#L357): the task runs `serve_loop()`,
+  defined at [`mcp/server/runner.py:470`](.venv/Lib/site-packages/mcp/server/runner.py#L470).
+- [`mcp/server/mcpserver/server.py:223`](.venv/Lib/site-packages/mcp/server/mcpserver/server.py#L223): `MCPServer` registers
+  `_handle_call_tool` for `tools/call`.
+- [`mcp/server/mcpserver/server.py:437`](.venv/Lib/site-packages/mcp/server/mcpserver/server.py#L437): `_handle_call_tool()` calls
+  `call_tool()` at [`mcp/server/mcpserver/server.py:442`](.venv/Lib/site-packages/mcp/server/mcpserver/server.py#L442). A `ToolError` from
+  step 6 becomes `isError: true` at [`mcp/server/mcpserver/server.py:456`](.venv/Lib/site-packages/mcp/server/mcpserver/server.py#L456).
+- [`mcp/server/mcpserver/tools/tool_manager.py:83`](.venv/Lib/site-packages/mcp/server/mcpserver/tools/tool_manager.py#L83): finds the tool by name.
+- [`mcp/server/mcpserver/tools/base.py:152`](.venv/Lib/site-packages/mcp/server/mcpserver/tools/base.py#L152): `Tool.run()` checks the
+  arguments: [`mcp/server/mcpserver/utilities/func_metadata.py:146`](.venv/Lib/site-packages/mcp/server/mcpserver/utilities/func_metadata.py#L146) is the
+  Pydantic `model_validate()`.
+- [`mcp/server/mcpserver/tools/base.py:179`](.venv/Lib/site-packages/mcp/server/mcpserver/tools/base.py#L179): calls the function through
+  `call_fn()`.
+- [`mcp/server/mcpserver/utilities/func_metadata.py:164`](.venv/Lib/site-packages/mcp/server/mcpserver/utilities/func_metadata.py#L164): a plain `def`
+  runs with `anyio.to_thread.run_sync()`.
+
+#### 6. The tool uses the client that asgi.py put in its place
+
+From here on, everything runs in the worker thread, one call after another.
+`create_asset()` builds the body and calls `call("POST", "/assets", json=body)`.
+
+`call()` looks up the name `client` in the module `mcp_server` each time it
+runs. In step 0, `asgi.py` changed that name before any tool ran, so `client`
+is now the second client, not the first one. This works because Python finds a
+global name when the function runs, not when the function was defined. (If
+another file had done `from mcp_server import client`, it would still have the
+old one.)
+
+- [`mcp_server.py:123`](mcp_server.py#L123): `create_asset()`, and [`mcp_server.py:135`](mcp_server.py#L135): its
+  call to `call()`.
+- [`mcp_server.py:76`](mcp_server.py#L76): `client.request(...)`, where the name `client` is
+  looked up.
+- [`mcp_server.py:34`](mcp_server.py#L34): the first client, made when `mcp_server` is imported.
+- [`asgi.py:24`](asgi.py#L24): the second client, the one that `call()` finds.
+
+#### 7. httpx builds a request, and the transport turns it into a WSGI environ
+
+`client.request()` does what it always does. It joins `base_url` and the path
+into `http://flask/api/assets`, turns `json=body` into bytes, and adds
+headers such as `Host: flask`, `Content-Type: application/json` and
+`Content-Length`. The result is an `httpx.Request` object, which the client
+gives to its **transport**: the part of httpx that delivers a request and gets
+a response.
+
+- The usual transport, `HTTPTransport`, opens a TCP connection, writes the
+  request as bytes and reads the response bytes. It looks up the host name,
+  and it uses the 10-second timeout.
+- `WSGITransport` opens nothing. Its `handle_request()` puts the request into
+  a dict, in the shape that the WSGI standard gives to a Python web app, and
+  calls the app with it: `flask_app(environ, start_response)`.
+
+The dict for this request holds, among others:
+
+| Key | Value |
+| --- | --- |
+| `REQUEST_METHOD` | `"POST"` |
+| `PATH_INFO` | `"/api/assets"` |
+| `SCRIPT_NAME` | `""` |
+| `QUERY_STRING` | `""` |
+| `SERVER_NAME`, `SERVER_PORT` | `"flask"`, `"80"` |
+| `CONTENT_TYPE`, `CONTENT_LENGTH` | `"application/json"`, the body's size |
+| `HTTP_HOST` | `"flask"` (every other header becomes `HTTP_<NAME>` too) |
+| `wsgi.input` | an `io.BytesIO` with the JSON body |
+| `wsgi.url_scheme` | `"http"` |
+
+That one call replaces the network. A real web server, such as gunicorn, or
+a2wsgi on the browser's path, builds this same dict from the bytes it read and
+then makes this same call. `WSGITransport` builds the dict from the
+`httpx.Request` object, so no bytes are written or parsed. The host name
+`flask` is never looked up. It only fills `SERVER_NAME` and `HTTP_HOST`.
+
+- [`httpx/_client.py:771`](.venv/Lib/site-packages/httpx/_client.py#L771): `Client.request()`: builds the request at
+  [`httpx/_client.py:812`](.venv/Lib/site-packages/httpx/_client.py#L812) and sends it at [`httpx/_client.py:825`](.venv/Lib/site-packages/httpx/_client.py#L825).
+- [`httpx/_client.py:1005`](.venv/Lib/site-packages/httpx/_client.py#L1005): picks the transport, the `WSGITransport` from
+  `asgi.py`, and [`httpx/_client.py:1014`](.venv/Lib/site-packages/httpx/_client.py#L1014): calls its `handle_request()`.
+- [`httpx/_transports/wsgi.py:91`](.venv/Lib/site-packages/httpx/_transports/wsgi.py#L91): `WSGITransport.handle_request()`.
+  - [`httpx/_transports/wsgi.py:93`](.venv/Lib/site-packages/httpx/_transports/wsgi.py#L93): the body becomes a `BytesIO`.
+  - [`httpx/_transports/wsgi.py:96`](.venv/Lib/site-packages/httpx/_transports/wsgi.py#L96): the `environ` dict.
+  - [`httpx/_transports/wsgi.py:113`](.venv/Lib/site-packages/httpx/_transports/wsgi.py#L113): each header becomes `HTTP_<NAME>`.
+  - [`httpx/_transports/wsgi.py:123`](.venv/Lib/site-packages/httpx/_transports/wsgi.py#L123): `start_response()`, which only
+    remembers the status and headers that Flask gives it.
+  - [`httpx/_transports/wsgi.py:134`](.venv/Lib/site-packages/httpx/_transports/wsgi.py#L134): `self.app(environ, start_response)`:
+    the call to Flask.
+
+#### 8. Flask handles it like any other request
+
+`flask_app(environ, start_response)` is `Flask.__call__`, which calls
+`wsgi_app()`. Flask does not know where the dict came from:
+
+1. It makes a request context, which wraps `environ` in a Werkzeug `Request`.
+   That is what `flask.request` gives back.
+2. When the context is pushed, Werkzeug's URL map matches `PATH_INFO`
+   `/api/assets` and the method `POST`. The `api` blueprint has
+   `url_prefix="/api"`, so its rule `/assets` became `/api/assets`, with the
+   endpoint `api.create_asset`.
+3. `full_dispatch_request()` runs that view. The view calls `json_body()`:
+   `request.get_json()` reads `wsgi.input`, the `BytesIO` with the body.
+4. `services.assets.create_asset()` checks the values with Pydantic, adds the
+   row with SQLAlchemy and commits (sections 16 and 19). An invalid value
+   raises a `ServiceError`, and the blueprint's error handler turns it into
+   a 422 or 409 answer.
+5. The view returns `(dict, 201)`. Flask makes a JSON `Response`.
+6. The `Response` object is itself a WSGI app. Flask calls
+   `response(environ, start_response)`, which calls `start_response()` with
+   `"201 CREATED"` and the headers, and returns the body as bytes.
+7. In its `finally`, `wsgi_app()` ends the request context. The teardown
+   function runs `db.remove()`, which ends this request's SQLAlchemy session.
+
+These are the same route, the same checks and the same JSON that the browser
+gets.
+
+- [`flask/app.py:1529`](.venv/Lib/site-packages/flask/app.py#L1529): `Flask.__call__` calls `wsgi_app()`.
+- [`flask/app.py:1479`](.venv/Lib/site-packages/flask/app.py#L1479): `wsgi_app()`.
+  - [`flask/app.py:1506`](.venv/Lib/site-packages/flask/app.py#L1506): makes the request context (1):
+    [`flask/ctx.py:318`](.venv/Lib/site-packages/flask/ctx.py#L318) wraps `environ` in a `Request`, and
+    [`flask/ctx.py:323`](.venv/Lib/site-packages/flask/ctx.py#L323) makes the URL adapter.
+  - [`flask/app.py:1510`](.venv/Lib/site-packages/flask/app.py#L1510): `ctx.push()`, which calls `match_request()` at
+    [`flask/ctx.py:404`](.venv/Lib/site-packages/flask/ctx.py#L404). The match is at [`flask/ctx.py:362`](.venv/Lib/site-packages/flask/ctx.py#L362) (2).
+  - [`flask/app.py:1511`](.venv/Lib/site-packages/flask/app.py#L1511): `full_dispatch_request()` (3).
+  - [`flask/app.py:1518`](.venv/Lib/site-packages/flask/app.py#L1518): `response(environ, start_response)` (6).
+  - [`flask/app.py:1527`](.venv/Lib/site-packages/flask/app.py#L1527): `ctx.pop()`, which runs the teardown (7).
+- [`flask/app.py:917`](.venv/Lib/site-packages/flask/app.py#L917): `dispatch_request()`, and [`flask/app.py:902`](.venv/Lib/site-packages/flask/app.py#L902): the
+  call to the view function named by the matched rule.
+- [`api/__init__.py:16`](api/__init__.py#L16): the blueprint with `url_prefix="/api"`.
+- [`api/assets.py:35`](api/assets.py#L35): the view, `@bp.post("/assets")`, the same one the
+  browser's `fetch()` reaches.
+- [`api/__init__.py:54`](api/__init__.py#L54): `json_body()`.
+- [`services/assets.py:121`](services/assets.py#L121): Pydantic checks the values,
+  [`services/assets.py:140`](services/assets.py#L140): `db.add()`, and
+  [`services/assets.py:142`](services/assets.py#L142): `db.commit()` (4).
+- [`flask/app.py:920`](.venv/Lib/site-packages/flask/app.py#L920): `finalize_request()` makes the `Response` (5).
+- [`werkzeug/wrappers/response.py:566`](.venv/Lib/site-packages/werkzeug/wrappers/response.py#L566): `Response.__call__`, which calls
+  `start_response()` at [`werkzeug/wrappers/response.py:577`](.venv/Lib/site-packages/werkzeug/wrappers/response.py#L577) (6).
+- [`app.py:34`](app.py#L34): the teardown, `db.remove()` (7).
+
+#### 9. The answer goes back
+
+- `WSGITransport` takes `201` from the status text that `start_response()`
+  received. It wraps the headers and the body in an `httpx.Response`.
+- `call()` runs `response.json()`. The status is not an error, so it returns
+  the dict. A 4xx answer becomes a `ToolError` with the API's messages, which
+  step 5's `_handle_call_tool` turns into `isError: true`.
+- The worker thread ends with the dict. The session's task wakes up.
+- `Tool.run()` turns the dict into a `CallToolResult` (the dict as JSON text).
+  The dispatcher wraps it in a `JSONRPCResponse` with the same `id`, 2.
+- The transport writes it to the SSE answer that step 4 opened, as one event,
+  and then stops, because a response is the last message for this request:
+
+```text
+event: message
+data: {"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"{...}"}],"isError":false}}
+```
+
+- uvicorn's `send` writes those bytes to the socket, and the stream closes. The
+  harness gives the result to the model as a `tool_result`.
+
+Code:
+
+- [`httpx/_transports/wsgi.py:143`](.venv/Lib/site-packages/httpx/_transports/wsgi.py#L143): the status code from the status text, and
+  [`httpx/_transports/wsgi.py:149`](.venv/Lib/site-packages/httpx/_transports/wsgi.py#L149): the `httpx.Response`.
+- [`mcp_server.py:83`](mcp_server.py#L83): `response.json()`, and [`mcp_server.py:89`](mcp_server.py#L89): a 4xx
+  becomes a `ToolError`.
+- [`mcp/server/mcpserver/tools/base.py:192`](.venv/Lib/site-packages/mcp/server/mcpserver/tools/base.py#L192): the dict becomes a
+  `CallToolResult`, in `convert_result()` at
+  [`mcp/server/mcpserver/utilities/func_metadata.py:186`](.venv/Lib/site-packages/mcp/server/mcpserver/utilities/func_metadata.py#L186).
+- [`mcp/shared/jsonrpc_dispatcher.py:800`](.venv/Lib/site-packages/mcp/shared/jsonrpc_dispatcher.py#L800): `_write_result()` wraps it in a
+  `JSONRPCResponse`.
+- [`mcp/server/streamable_http.py:356`](.venv/Lib/site-packages/mcp/server/streamable_http.py#L356): `_run_sse_writer()` sends the event
+  at [`mcp/server/streamable_http.py:369`](.venv/Lib/site-packages/mcp/server/streamable_http.py#L369) and stops after a response.
+- [`mcp/server/streamable_http.py:433`](.venv/Lib/site-packages/mcp/server/streamable_http.py#L433): `_create_event_data()`: the
+  `event: message` and the JSON in `data`.
+
+#### Outside HTTP and inside HTTP, side by side
+
+| | Claude to `/mcp` | `mcp_server.py` to Flask |
+| --- | --- | --- |
+| What carries it | TCP socket, TLS at the web host | a Python function call |
+| Who reads the request | uvicorn parses bytes into an ASGI `scope` | `WSGITransport` copies an `httpx.Request` into a WSGI `environ` |
+| Interface | ASGI: `await app(scope, receive, send)` | WSGI: `app(environ, start_response)` |
+| Thread | the event loop | the tool's worker thread: the tool, httpx and Flask all run in it, one after another |
+| Host name | checked against `allowed_hosts` | `flask`, never looked up or checked |
+| Timeout | the harness's own | none: `WSGITransport` ignores `timeout`, and nothing can stop a function call half way |
+| `httpx.TransportError` | (not httpx) | cannot happen, so the "not answering" text in `call()` is never sent |
+| Routing | Starlette, by list order | Flask's URL map, exactly as for the browser |
+
+The browser's requests take a third path to the same Flask app: uvicorn,
+Starlette, `Mount("/")`, then a2wsgi's `WSGIMiddleware`
+([`a2wsgi/wsgi.py:151`](.venv/Lib/site-packages/a2wsgi/wsgi.py#L151)), which builds an `environ` from the ASGI `scope`
+([`a2wsgi/wsgi.py:107`](.venv/Lib/site-packages/a2wsgi/wsgi.py#L107)) and runs Flask in a2wsgi's own thread pool
+([`a2wsgi/wsgi.py:203`](.venv/Lib/site-packages/a2wsgi/wsgi.py#L203)). Flask's request context and the SQLAlchemy session
+belong to one thread, so the requests on the different threads do not mix.

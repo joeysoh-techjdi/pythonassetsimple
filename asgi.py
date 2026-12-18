@@ -6,7 +6,8 @@
 Set PUBLIC_HOST to the site's public host name (see config.py).
 
     browser ─HTTP─▶ /      ─▶ a2wsgi ─▶ Flask: web/ and api/
-    Claude ──HTTP─▶ /mcp   ─▶ mcp_server.py ─in-process (httpx)─▶ Flask: api/
+
+    Claude HTTP POST(JSON-RPC message, https://<PUBLIC_HOST>/mcp) ───▶ uvicorn.app(starlette), priority 1: "/mcp" 2: "/", 1:mcp_server.py(replaced .client) calls flask_app which is matched via route api/
 """
 
 import httpx
@@ -27,6 +28,7 @@ mcp_server.client = httpx.Client(
 # The MCP library refuses a request whose Host header is not on this list. The
 # ":*" means any port.
 app = mcp_server.server.streamable_http_app(
+    streamable_http_path="/mcp",
     transport_security=TransportSecuritySettings(
         allowed_hosts=[PUBLIC_HOST, "127.0.0.1:*", "localhost:*"],
         allowed_origins=[f"https://{PUBLIC_HOST}", "http://127.0.0.1:*", "http://localhost:*"],

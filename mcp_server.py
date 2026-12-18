@@ -15,6 +15,7 @@ messages come back to Claude word for word.
 
     browser ──────HTTP (fetch)────────────────▶ api/ ─▶ services/ ─▶ models.py
     Claude ─stdio─▶ mcp_server.py ─HTTP (httpx)─▶ api/
+    Claude ─streamable HTTP /mcp─▶ asgi.py ─▶ mcp_server.py ─in-process (httpx WSGITransport)─▶ api/
 
 Set ASSET_API_URL to use an API somewhere else (see config.py). On a web host,
 asgi.py serves these same tools over HTTP at /mcp instead of over stdio.

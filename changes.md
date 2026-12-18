@@ -23,6 +23,7 @@ Each link goes to the changes in that commit, oldest first.
 - [2f9f353 added asgi.py to serve Flask and the MCP server in one process on a web host, moved settings to config.py and .env](#2f9f353)
 - [08d9c27 seed adds 1000 employees and 10000 assets with a bulk insert, 20 locations, --employees option](#08d9c27)
 - [0970ddc database folder with sqlite.py and pg.py, picked from DATABASE_URL, postgres triggers and NOCASE collation, tests on either database](#0970ddc)
+- [51bc215 seed.py resets the database first: drops every table and runs init_db(), then adds the sample data](#51bc215)
 - [Not committed yet](#not-committed)
 
 <a id="b9e0c37"></a>
@@ -1383,9 +1384,11 @@ case-sensitive stand-in), so they could not be run there.
 +# SQLite has this collation built in; database/pg.py makes one for PostgreSQL.
 ```
 
-<a id="not-committed"></a>
+<a id="51bc215"></a>
 
-## Not committed yet
+## 51bc215 seed.py resets the database first: drops every table and runs init_db(), then adds the sample data
+
+**Commits:** 51bc215 seed.py resets the database first: drops every table and runs init_db(), then adds the sample data, a6d15fd changes.md sections named after the commit that holds their changes, Not committed yet section for new changes
 
 ### seed.py resets the database before it adds sample data
 
@@ -1466,4 +1469,106 @@ the data. All 53 tests pass.
 +uv run python seed.py           # optional: deletes all data, adds sample data (--employees 1000 ...)
 -seed.py         script: adds sample locations, employees and assets
 +seed.py         script: deletes all data, then adds sample locations, employees and assets
+```
+
+<a id="not-committed"></a>
+
+## Not committed yet
+
+### mermaid.md section 26: one tool call, from Claude's POST to a Flask route
+
+**Files:** `mermaid.md`
+
+**Why:** the user asked for the full path of an MCP tool call on the web host:
+Claude's HTTP POST with a JSON-RPC message, uvicorn passing it to Starlette,
+why `/mcp` wins over `/`, and how the replaced `httpx` client in
+`mcp_server.py` turns the request into a WSGI environ dict and calls Flask as a
+function, yet still ends in a Flask route. They then asked for each step to
+link to the code that does it, as links to click and not as code copied into
+the file.
+
+**How:** a new subsection, "A tool call, from Claude to a Flask route", linked
+from the contents list under section 26. It has a table of steps with the file
+and line of each, a sequence diagram whose messages carry the step numbers,
+and steps 0 to 9. Each step explains what happens in prose, then lists
+links such as ``[`starlette/routing.py:697`](.venv/Lib/site-packages/starlette/routing.py#L697)``
+that open the file at the line that does it. No source code is copied into
+the file; the only text blocks left are the HTTP request, the SSE event and
+the diagram. The library links go to `.venv/Lib/site-packages` (uvicorn 0.57,
+Starlette 1.10, mcp 2.3, httpx 0.29, Flask 3.1, Werkzeug 3.1), so they work
+on this computer and their line numbers hold for those versions. The steps:
+
+- Step 0: `uvicorn asgi:app` imports `asgi.py` once. That replaces
+  `mcp_server.client`, and builds the Starlette app with `Route("/mcp")` from
+  `streamable_http_app()` and then `Mount("/")` with `append()`. The lifespan
+  event starts the MCP session manager's task group.
+- Step 2: uvicorn's h11 protocol builds the ASGI `scope` and calls
+  `await app(scope, receive, send)`.
+- Step 3: `Router.app()` tries the routes in list order and takes the first
+  full match. `/mcp` wins only because it comes first. With
+  `insert(0, ...)` Flask would take `/mcp`, and `/mcp/` goes to Flask. The
+  `Route` endpoint is an object, so Starlette treats it as an ASGI app that
+  takes every method.
+- Step 4: the session manager finds the transport by `Mcp-Session-Id`;
+  `validate_request()` checks Content-Type (400), Host (421) and Origin (403);
+  Pydantic turns the body into a `JSONRPCRequest`; an SSE answer starts.
+- Step 5: the session's task calls `_handle_call_tool`, `ToolManager.call_tool`
+  and `Tool.run()`, which validates the arguments with the Pydantic model made
+  from the signature and runs the plain `def` in a worker thread with
+  `anyio.to_thread.run_sync`, so the event loop is not blocked.
+- Step 6: `call()` finds the module global `client` at run time, so it uses
+  the client that `asgi.py` assigned.
+- Step 7: `WSGITransport.handle_request()` copies the `httpx.Request` into a
+  WSGI `environ` (`PATH_INFO` `/api/assets`, the body in a `BytesIO`) and calls
+  `flask_app(environ, start_response)`: the same call a WSGI server makes
+  after it parses bytes.
+- Step 8: `Flask.wsgi_app()` makes the request context, matches the URL in
+  `push()`, runs the view `api.create_asset` and the service, calls
+  `start_response()` through `Response.__call__`, then runs the teardown that
+  calls `db.remove()`.
+- Step 9: the answer goes back as an `httpx.Response`, a dict, a
+  `CallToolResult`, a `JSONRPCResponse`, and one SSE event, after which
+  `_run_sse_writer()` stops.
+- A table compares the outside HTTP (socket, ASGI, event loop, Host check,
+  harness timeout) with the inside HTTP (function call, WSGI, worker thread,
+  no DNS, no timeout, no `TransportError`).
+
+### asgi.py docstring: the tool-call path in one line
+
+**Files:** `asgi.py`
+
+**Why:** the user's own edit: a note of the path a tool call takes, in their
+words, in place of the old `Claude ──HTTP─▶ /mcp` line.
+
+**How:** only the module docstring changed. The note says the same as the new
+subsection in `mermaid.md` section 26: the POST goes to uvicorn and
+Starlette, `/mcp` comes before `/`, and `mcp_server.py` calls the Flask app
+through its replaced `client`, where the route under `api/` matches.
+
+```diff
+     browser ─HTTP─▶ /      ─▶ a2wsgi ─▶ Flask: web/ and api/
+-    Claude ──HTTP─▶ /mcp   ─▶ mcp_server.py ─in-process (httpx)─▶ Flask: api/
++    
++    Claude HTTP POST(JSON-RPC message, https://<PUBLIC_HOST>/mcp) ───▶ uvicorn.app(starlette), priority 1: "/mcp" 2: "/", 1:mcp_server.py(replaced .client) calls flask_app which is matched via route api/
+```
+
+### mcp_server.py docstring: the streamable HTTP path next to stdio
+
+**Files:** `mcp_server.py`
+
+**Why:** the user asked for one more line in the module docstring's diagram,
+for the streamable HTTP transport, under the stdio line.
+
+**How:** only the docstring changed. The same `server` object (an
+`MCPServer`) and the same tools serve both transports. With stdio, Claude
+Desktop starts `mcp_server.py` as a child process, and the tools reach Flask
+over real HTTP at `ASSET_API_URL`. With streamable HTTP, Claude sends
+JSON-RPC messages as HTTP POSTs to `/mcp`; `asgi.py` serves them with
+`server.streamable_http_app()`, and it has swapped `mcp_server.client` for an
+`httpx.Client` with a `WSGITransport`, so each tool's request goes straight
+into the Flask app in the same process, with no network and no port.
+
+```diff
+     Claude ─stdio─▶ mcp_server.py ─HTTP (httpx)─▶ api/
++    Claude ─streamable HTTP /mcp─▶ asgi.py ─▶ mcp_server.py ─in-process (httpx WSGITransport)─▶ api/
 ```
