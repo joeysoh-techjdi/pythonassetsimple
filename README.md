@@ -30,6 +30,12 @@ python seed.py
 flask run --debug
 ```
 
+Some sample values contain other values of the same column, such as "HQ
+Floor 10" and "HQ Floor 1", or "Hana Lee" and "Ana Lee". A filter for "HQ
+Floor 1" finds both; with its exact toggle on, only "HQ Floor 1". They are
+for testing the filters, by hand or through an AI agent using the MCP tools.
+The docstring at the top of `seed.py` lists them.
+
 ## Tests
 ```powershell
 uv run pytest tests/test_asgi.py
@@ -252,7 +258,7 @@ schemas.py      Pydantic models for the API's bodies and the table's query strin
 brands.py       brand suggestions, most used first
 mcp_server.py   MCP server for Claude Desktop: its tools call the JSON API
 init_db.py      script: creates the tables, the triggers and the default categories
-seed.py         script: deletes all data, then adds sample locations, employees and assets
+seed.py         script: deletes all data, then adds sample categories, locations, employees and assets
 mermaid.md      diagrams of how the app works, and what every file does
 changes.md      every change, by commit: the code lines, why and how
 CLAUDE.md       instructions for Claude Code, such as keeping changes.md

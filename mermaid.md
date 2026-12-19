@@ -1549,16 +1549,19 @@ stateDiagram-v2
 server is not involved: the script uses the SQLAlchemy session from
 `database/` directly, not the services. Its `if __name__ == "__main__":`
 block reads the options with `argparse`, then calls `add_sample_data()`.
-Running it again adds more assets, but no duplicate locations or employees:
-the employee names come from a shuffle with a fixed seed, so they are the same
-on every run. With `--random-seed`, it makes the same assets each time.
-The assets go in with one bulk `insert(Asset)`, so 10000 take under a second.
+It deletes everything first: `reset_database()` drops every table and runs
+`init_db()`, which makes them again with the triggers and the default
+categories. The employee names come from a shuffle with a fixed seed, so
+they are the same on every run. With `--random-seed`, it makes the same
+assets each time. The assets go in with one bulk `insert(Asset)`, so 10000
+take under a second.
 
 ```mermaid
 flowchart TB
     CMD["python seed.py --employees 1000 --assets 10000 --random-seed 1"] --> SC["the __main__ block in seed.py<br/>argparse reads --employees, --assets and --random-seed"]
     SC --> ADD["add_sample_data(1000, 10000, 1)"]
-    ADD --> M1["add_missing(Location, LOCATIONS)<br/>add_missing(Employee, employee_names(1000))<br/>only the names that are not there yet"]
+    ADD --> RESET["reset_database()<br/>drop_all(), then init_db():<br/>empty tables and the default categories"]
+    RESET --> M1["db.add_all(): SAMPLE_CATEGORIES, LOCATIONS,<br/>employee_names(1000): the look-alikes first"]
     M1 --> FL["db.flush()<br/>sends the INSERTs, so the queries below see the new rows"]
     FL --> LOOP{"another asset<br/>to make?"}
     LOOP -- yes --> CAT["pick a random category"]
@@ -1567,9 +1570,36 @@ flowchart TB
     HOLD --> SER["a serial number like LAP-042817<br/>try again until it is unused"]
     SER --> ADDA["rows.append({...})<br/>a plain dict, not an Asset object"]
     ADDA --> LOOP
-    LOOP -- no --> BULK["db.execute(insert(Asset), rows)<br/>one INSERT run with every row"]
+    LOOP -- no --> LOOK["add_lookalikes(rows, holders)<br/>the first rows: one for each look-alike holder<br/>the last 10 rows: twins with -B after the serial"]
+    LOOK --> BULK["db.execute(insert(Asset), rows)<br/>one INSERT run with every row"]
     BULK --> COMMIT["db.commit()<br/>one transaction for everything"]
 ```
+
+### Look-alikes, for testing the filters
+
+Some sample values contain another value of the same column. A filter that
+contains "HQ Floor 1" finds "HQ Floor 10" and "HQ Floor 11" too; with its
+exact toggle on (`holder_name_exact=true`), it finds "HQ Floor 1" only
+(section 22). Each column has some, so an AI agent using the MCP tools can
+be tested on when it asks for `exact`.
+
+| Column | Look-alikes | Where in seed.py |
+| --- | --- | --- |
+| Serial number | `LAP-123456` and `LAP-123456-B` | `SERIAL_TWINS`: 10 assets get a twin |
+| Category | Laptop Bag, Desk Phone, Monitor Arm contain Laptop, Phone, Monitor | `SAMPLE_CATEGORIES`, with their own `CATALOG` entries |
+| Brand | Poly and Polycom | the desk phones in `CATALOG` |
+| Held by | HQ Floor 1, 10, 11; Warehouse, Warehouse Annex; Ana Lee, Hana Lee, Ana Leeson; Sam Tan, Sam Tanaka | `LOCATIONS`, `LOOKALIKE_LOCATIONS`, `LOOKALIKE_EMPLOYEES` |
+| Description | XPS 13 Plus, iPhone 15 Pro, Galaxy S24 Ultra contain XPS 13, iPhone 15, Galaxy S24 | `CATALOG` |
+
+Most of these appear by chance among 10000 random assets. Two are not left
+to chance, which is what `add_lookalikes()` is for. With 1000 employees, a
+given employee holds about 3 assets and may hold none, so each look-alike
+holder gets the first rows. And no random serial number contains another,
+because they all have the same length, so the last `SERIAL_TWINS` rows
+become copies of the first ones with `-B` after the serial number. A
+multi-word category takes its serial prefix from each word
+(`serial_prefix()`: "Laptop Bag" gives `LBA`), so its serial numbers do not
+start like a laptop's `LAP`.
 
 ## 26. MCP: from server start to a tool call
 

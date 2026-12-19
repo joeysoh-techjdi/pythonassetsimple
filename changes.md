@@ -26,6 +26,7 @@ Each link goes to the changes in that commit, oldest first.
 - [51bc215 seed.py resets the database first: drops every table and runs init_db(), then adds the sample data](#51bc215)
 - [ac1984a mermaid.md section 26: one MCP tool call from Claude's POST to a Flask route, asgi.py and mcp_server.py docstrings name the path](#ac1984a)
 - [db6b95d filters for every column of the asset table and the admin lists: contains ignoring case, exact=true in the API, MCP list tools take the filters](#db6b95d)
+- [2caefe6 mermaid.md section 22 on filtering, exact toggle beside each filter (<filter>_exact in the API), popover lists for category, brand and held by, a clear button inside each filter box](#2caefe6)
 - [Not committed yet](#not-committed)
 
 <a id="b9e0c37"></a>
@@ -1920,9 +1921,9 @@ The README's API table lists the filter parameters. mermaid.md names
 fields and the `Filter` type to the Pydantic diagram, and `LIKE_COLLATION`
 and `filter_conditions()` to the file table.
 
-<a id="not-committed"></a>
+<a id="2caefe6"></a>
 
-## Not committed yet
+## 2caefe6 mermaid.md section 22 on filtering, exact toggle beside each filter (<filter>_exact in the API), popover lists for category, brand and held by, a clear button inside each filter box
 
 ### mermaid.md section 22: filtering the tables, and the filters in the other sections
 
@@ -2311,3 +2312,125 @@ Checked in Chrome with Playwright: the × shows only in boxes with text;
 clicking the Brand × empties that box, keeps the Held by filter
 (`/?holder_name=hq`), and leaves the focus in the box; the admin × brings
 back the whole list.
+
+<a id="not-committed"></a>
+
+## Not committed yet
+
+### Look-alike sample data: values that contain other values of the same column
+
+**Files:** `seed.py`, `README.md`, `mermaid.md`
+
+**Why:** asked for sample data where one value is part of another, such as
+"HQ Floor 10" and "HQ Floor 1", so that a filter that contains a term finds
+more than an exact one. That makes the exact toggles, and an AI agent's use
+of `exact` through the MCP tools, testable on every column.
+
+**How:**
+
+- **Each column gets look-alikes:**
+  - serial numbers: 10 assets get a twin with `-B` after the serial number
+    (`SERIAL_TWINS`);
+  - categories: `SAMPLE_CATEGORIES` adds Laptop Bag, Desk Phone and Monitor
+    Arm, which contain Laptop, Phone and Monitor, each with a `CATALOG` of
+    brands and models;
+  - brands: the desk phones include Poly and Polycom;
+  - held by: the locations HQ Floor 10 and 11 (next to HQ Floor 1, and the
+    Warehouse and Warehouse Annex that were already there), and the
+    employees Ana Lee, Hana Lee, Ana Leeson, Sam Tan and Sam Tanaka
+    (`LOOKALIKE_EMPLOYEES`);
+  - descriptions: XPS 13 Plus, iPhone 15 Pro and Galaxy S24 Ultra.
+- **Two kinds are not left to chance** (`add_lookalikes()`). A given employee
+  among 1000 holds about 3 of the random assets, and may hold none, so the
+  first rows go to the look-alike employees and locations, one each. And no
+  random serial number contains another, since all have the same length, so
+  the last `SERIAL_TWINS` rows are replaced by copies of the first ones with
+  `-B` added. The random serial numbers never have a suffix, so the twins'
+  numbers are free. The asset count stays as asked.
+- **The look-alike employees come first** in `employee_names()`, and are
+  taken out of the 2500 first-and-last-name pairs, where "Ana Lee", "Hana
+  Lee" and "Sam Tan" already were, so no name is added twice. That changes
+  which 1000 of the others are picked.
+- **`serial_prefix()`** takes a word's first letter from each word of a
+  multi-word category, so Laptop Bag gives `LBA`, Desk Phone `DPH` and
+  Monitor Arm `MAR`, not the `LAP`, `DES` and `MON` of Laptop, Desktop and
+  Monitor.
+- `add_sample_data()` returns the number of categories added too, and the
+  script prints it.
+- The seed section of mermaid.md (25) was still describing the seed from
+  before `51bc215`, when it added to the data instead of deleting it first.
+  It now describes the reset, and has a part "Look-alikes, for testing the
+  filters" with a table of them. The README lists them in a paragraph.
+
+```diff
++SAMPLE_CATEGORIES = ("Laptop Bag", "Desk Phone", "Monitor Arm")
+ LOCATIONS = (
+     "HQ Floor 6",
++    "HQ Floor 10",  # look-alikes: both contain "HQ Floor 1"
++    "HQ Floor 11",
++LOOKALIKE_EMPLOYEES = ("Ana Lee", "Hana Lee", "Ana Leeson", "Sam Tan", "Sam Tanaka")
++LOOKALIKE_LOCATIONS = ("HQ Floor 1", "HQ Floor 10", "HQ Floor 11", "Warehouse", "Warehouse Annex")
++SERIAL_TWINS = 10
+
+ CATALOG = {
+         ("Dell", "XPS 13"),
++        ("Dell", "XPS 13 Plus"),  # contains "XPS 13"
+         ("Apple", "iPhone 15"),
++        ("Apple", "iPhone 15 Pro"),  # contains "iPhone 15"
+         ("Samsung", "Galaxy S24"),
++        ("Samsung", "Galaxy S24 Ultra"),  # contains "Galaxy S24"
++    "laptop bag": (("Targus", "CityLite Pro 15.6"), ...),
++    "desk phone": (
++        ("Poly", "CCX 500"),  # "Poly" is part of "Polycom"
++        ("Polycom", "VVX 450"),
++        ...
++    ),
++    "monitor arm": (("Ergotron", "LX Desk Monitor Arm"), ...),
+
+ def employee_names(count):
+-    names = [f"{first} {last}" for first in FIRST_NAMES for last in LAST_NAMES]
++    others = [
++        name
++        for name in (f"{first} {last}" for first in FIRST_NAMES for last in LAST_NAMES)
++        if name not in LOOKALIKE_EMPLOYEES  # "Ana Lee" is one of the 2500: no second one
++    ]
++    random.Random("employee names").shuffle(others)
++    names = [*LOOKALIKE_EMPLOYEES, *others]
+-    random.Random("employee names").shuffle(names)
+
+ def serial_prefix(category_name):
+-    letters = re.sub(r"[^A-Za-z]", "", category_name).upper()
+-    return (letters[:3] or "AST").ljust(3, "X")
++    words = re.findall(r"[A-Za-z]+", category_name)
++    if len(words) > 1:
++        letters = "".join(word[0] for word in words) + words[-1][1:]
++    else:
++        letters = "".join(words)
++    return (letters.upper()[:3] or "AST").ljust(3, "X")
+
++def add_lookalikes(rows, lookalike_holders):
++    for row, (holder_type, holder_id) in zip(rows, lookalike_holders):
++        row["holder_type"], row["holder_id"] = holder_type, holder_id
++    for i in range(min(SERIAL_TWINS, len(rows) // 2)):
++        rows[-1 - i] = {**rows[i], "serial_number": rows[i]["serial_number"] + "-B"}
+
+ def add_sample_data(employee_count=1000, asset_count=10000, random_seed=None):
++    db.add_all([Category(name=name) for name in SAMPLE_CATEGORIES])
+     ...
++    employee_by_name = dict(db.execute(select(Employee.name, Employee.id)).all())
++    location_by_name = dict(db.execute(select(Location.name, Location.id)).all())
++    holders = [("employee", employee_by_name[name])
++               for name in LOOKALIKE_EMPLOYEES if name in employee_by_name]
++    holders += [("location", location_by_name[name]) for name in LOOKALIKE_LOCATIONS]
++    add_lookalikes(rows, holders)
+-    return len(LOCATIONS), employee_count, asset_count
++    return len(SAMPLE_CATEGORIES), len(LOCATIONS), employee_count, asset_count
+```
+
+Checked through the API on one seeded database (the assets are random, so
+the counts differ on each run): each pair finds more with contains than with
+exact, for example `holder_name=HQ Floor 1` 926 against
+303, `category=Phone` 2481 against 1219, `brand=Poly` 618 against 286,
+`description=XPS 13` 262 against 118, and a twin's serial number 2 against
+1. Each look-alike employee holds assets (Ana Lee 4, Hana Lee 5). The seed
+also runs with `--employees 2 --assets 5`.
